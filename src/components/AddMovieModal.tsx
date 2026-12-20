@@ -1,0 +1,737 @@
+import React, { useEffect, useState } from 'react';
+import { ExternalLink, Link2, ScanBarcode, Search, X } from 'lucide-react';
+import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
+import type { ImdbMatch, Movie, MovieList, Platform } from '../types';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
+
+interface AddMovieModalProps {
+  open: boolean;
+  lists: MovieList[];
+  platforms: Platform[];
+  defaultListId?: number | null;
+  initialMode?: 'manual' | 'link' | 'barcode';
+  editingMovie?: Movie | null;
+  onClose: () => void;
+  onSaved: (movie: Movie) => void;
+}
+
+export const AddMovieModal: React.FC<AddMovieModalProps> = ({
+  open,
+  lists,
+  platforms,
+  defaultListId,
+  initialMode = 'manual',
+  editingMovie = null,
+  onClose,
+  onSaved,
+}) => {
+  const [entryMode, setEntryMode] = useState<'manual' | 'link' | 'barcode'>(initialMode);
+  const [listId, setListId] = useState<number>(defaultListId || lists[0]?.id || 0);
+  const [title, setTitle] = useState('');
+  const [year, setYear] = useState('');
+  const [director, setDirector] = useState('');
+  const [genre, setGenre] = useState('');
+  const [runtimeMinutes, setRuntimeMinutes] = useState('');
+  const [synopsis, setSynopsis] = useState('');
+  const [posterUrl, setPosterUrl] = useState('');
+  const [imdbId, setImdbId] = useState('');
+  const [imdbUrl, setImdbUrl] = useState('');
+  const [platformId, setPlatformId] = useState<string>('');
+  const [platformUrl, setPlatformUrl] = useState('');
+  const [physicalLocation, setPhysicalLocation] = useState('');
+  const [barcode, setBarcode] = useState('');
+  const [watched, setWatched] = useState(false);
+
+  const [imdbMatches, setImdbMatches] = useState<ImdbMatch[]>([]);
+  const [searchingImdb, setSearchingImdb] = useState(false);
+  const [shareLinkInput, setShareLinkInput] = useState('');
+  const [parsingLink, setParsingLink] = useState(false);
+  const [barcodeInput, setBarcodeInput] = useState('');
+  const [lookingUpBarcode, setLookingUpBarcode] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setError(null);
+    setStatusNote(null);
+    setImdbMatches([]);
+    setEntryMode(editingMovie ? 'manual' : initialMode);
+
+    if (editingMovie) {
+      setListId(editingMovie.listId);
+      setTitle(editingMovie.title);
+      setYear(editingMovie.year ? String(editingMovie.year) : '');
+      setDirector(editingMovie.director);
+      setGenre(editingMovie.genre);
+      setRuntimeMinutes(editingMovie.runtimeMinutes ? String(editingMovie.runtimeMinutes) : '');
+      setSynopsis(editingMovie.synopsis);
+      setPosterUrl(editingMovie.posterUrl);
+      setImdbId(editingMovie.imdbId);
+      setImdbUrl(editingMovie.imdbUrl);
+      setPlatformId(editingMovie.platformId ? String(editingMovie.platformId) : '');
+      setPlatformUrl(editingMovie.platformUrl);
+      setPhysicalLocation(editingMovie.physicalLocation);
+      setBarcode(editingMovie.barcode);
+      setWatched(editingMovie.watched);
+    } else {
+      setListId(defaultListId || lists[0]?.id || 0);
+      setTitle('');
+      setYear('');
+      setDirector('');
+      setGenre('');
+      setRuntimeMinutes('');
+      setSynopsis('');
+      setPosterUrl('');
+      setImdbId('');
+      setImdbUrl('');
+      setPlatformId(platforms[0]?.id ? String(platforms[0].id) : '');
+      setPlatformUrl('');
+      setPhysicalLocation('');
+      setBarcode('');
+      setWatched(false);
+      setShareLinkInput('');
+      setBarcodeInput('');
+    }
+  }, [open, editingMovie, defaultListId, initialMode, lists, platforms]);
+
+  if (!open) return null;
+
+  const selectedPlatform = platforms.find((p) => String(p.id) === platformId);
+
+  const applyImdbMatch = (match: ImdbMatch) => {
+    setTitle(match.title);
+    if (match.year) setYear(String(match.year));
+    if (match.posterUrl) setPosterUrl(match.posterUrl);
+    setImdbId(match.imdbId);
+    setImdbUrl(match.imdbUrl);
+    setStatusNote(`Selected IMDb record: ${match.title}${match.year ? ` (${match.year})` : ''}`);
+  };
+
+  const handleImdbSearch = async () => {
+    if (!title.trim()) {
+      setError('Enter a movie title before searching IMDb.');
+      return;
+    }
+    setError(null);
+    setStatusNote(null);
+    setSearchingImdb(true);
+    try {
+      const res = await apiRequest<{ matches: ImdbMatch[] }>(
+        `/api/lookup/imdb?q=${encodeURIComponent(title.trim())}`
+      );
+      setImdbMatches(res.matches);
+      if (res.matches.length === 0) {
+        setStatusNote('No IMDb matches found. You can still save the movie details manually.');
+      } else if (res.matches.length === 1) {
+        applyImdbMatch(res.matches[0]);
+      } else {
+        setStatusNote(`Found ${res.matches.length} IMDb matches. Pick the right one below.`);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to search IMDb right now.');
+    } finally {
+      setSearchingImdb(false);
+    }
+  };
+
+  const handleParseShareLink = async () => {
+    if (!shareLinkInput.trim()) {
+      setError('Paste a streaming service share link first.');
+      return;
+    }
+    setError(null);
+    setStatusNote(null);
+    setParsingLink(true);
+    try {
+      const res = await apiRequest<{
+        title: string;
+        year: number | null;
+        synopsis: string;
+        posterUrl: string;
+        imdbId: string;
+        imdbUrl: string;
+        platformId: number | null;
+        platformName: string;
+        platformUrl: string;
+        matches: ImdbMatch[];
+      }>('/api/lookup/share-link', {
+        method: 'POST',
+        body: JSON.stringify({ url: shareLinkInput.trim() }),
+      });
+
+      if (res.title) setTitle(res.title);
+      if (res.year) setYear(String(res.year));
+      if (res.synopsis) setSynopsis(res.synopsis);
+      if (res.posterUrl) setPosterUrl(res.posterUrl);
+      if (res.imdbId) setImdbId(res.imdbId);
+      if (res.imdbUrl) setImdbUrl(res.imdbUrl);
+      if (res.platformId) setPlatformId(String(res.platformId));
+      if (res.platformUrl) setPlatformUrl(res.platformUrl);
+      setImdbMatches(res.matches || []);
+      setStatusNote(
+        res.title
+          ? `Imported details for "${res.title}"${res.platformName ? ` on ${res.platformName}` : ''}. Review and save below.`
+          : 'Saved the link. Enter the movie title below to finish.'
+      );
+      setEntryMode('manual');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to read that share link.');
+    } finally {
+      setParsingLink(false);
+    }
+  };
+
+  const runBarcodeLookup = async (code: string) => {
+    setScannerOpen(false);
+    setBarcodeInput(code);
+    setBarcode(code);
+    setError(null);
+    setStatusNote(null);
+    setLookingUpBarcode(true);
+    try {
+      const res = await apiRequest<{
+        barcode: string;
+        detectedTitle: string;
+        format: string;
+        matches: ImdbMatch[];
+      }>(`/api/lookup/barcode?code=${encodeURIComponent(code)}`);
+
+      if (res.detectedTitle) setTitle(res.detectedTitle);
+      if (res.format) {
+        const plat = platforms.find((p) => p.name.toLowerCase() === res.format.toLowerCase());
+        if (plat) setPlatformId(String(plat.id));
+      }
+      setImdbMatches(res.matches || []);
+      if (res.matches?.length > 0) {
+        applyImdbMatch(res.matches[0]);
+      } else if (res.detectedTitle) {
+        setStatusNote(`Barcode matched "${res.detectedTitle}". Review details below.`);
+      } else {
+        setStatusNote(`Barcode ${code} captured. No online title match found—type the title and search IMDb.`);
+      }
+      setEntryMode('manual');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Barcode lookup failed. You can fill in the title below.');
+      setEntryMode('manual');
+    } finally {
+      setLookingUpBarcode(false);
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!title.trim() || !listId) {
+      setError('Movie title and shelf list are required.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      const payload = {
+        listId: Number(listId),
+        title: title.trim(),
+        year: year ? Number(year) : null,
+        director: director.trim(),
+        genre: genre.trim(),
+        runtimeMinutes: runtimeMinutes ? Number(runtimeMinutes) : null,
+        synopsis: synopsis.trim(),
+        posterUrl: posterUrl.trim(),
+        imdbId: imdbId.trim(),
+        imdbUrl: imdbUrl.trim(),
+        platformId: platformId ? Number(platformId) : null,
+        platformUrl: platformUrl.trim(),
+        physicalLocation: physicalLocation.trim(),
+        barcode: barcode.trim(),
+        watched,
+      };
+      const res = editingMovie
+        ? await apiRequest<{ movie: Movie }>(`/api/movies/${editingMovie.id}`, {
+            method: 'PUT',
+            body: JSON.stringify(payload),
+          })
+        : await apiRequest<{ movie: Movie }>('/api/movies', {
+            method: 'POST',
+            body: JSON.stringify(payload),
+          });
+      onSaved(res.movie);
+      onClose();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to save movie.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const previewPoster = safeExternalUrl(posterUrl);
+
+  return (
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+        role="dialog"
+        aria-modal="true"
+        aria-label={editingMovie ? 'Edit Movie' : 'Add Movie'}
+      >
+        <div className="w-full sm:max-w-2xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#1a1613] border border-[#f4efe6]/12 shadow-2xl overflow-hidden">
+          <div className="flex items-center justify-between px-5 py-4 border-b border-[#f4efe6]/10 shrink-0">
+            <h2 className="font-display text-2xl tracking-wide text-[#f4efe6]">
+              {editingMovie ? 'Edit Movie Details' : 'Add Movie to Shelf'}
+            </h2>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close modal"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg text-[#b8ae9e] hover:text-[#f4efe6] hover:bg-[#2a231d]"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          {!editingMovie && (
+            <div className="px-5 pt-4 shrink-0">
+              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#14110f] border border-[#f4efe6]/10">
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('manual')}
+                  className={`min-h-[40px] px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    entryMode === 'manual'
+                      ? 'bg-[#2b221a] text-[#f4efe6]'
+                      : 'text-[#a59b8b] hover:text-[#f4efe6]'
+                  }`}
+                >
+                  <Search className="w-3.5 h-3.5" />
+                  Search IMDb
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('link')}
+                  className={`min-h-[40px] px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    entryMode === 'link'
+                      ? 'bg-[#2b221a] text-[#f4efe6]'
+                      : 'text-[#a59b8b] hover:text-[#f4efe6]'
+                  }`}
+                >
+                  <Link2 className="w-3.5 h-3.5" />
+                  Share Link
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEntryMode('barcode')}
+                  className={`min-h-[40px] px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                    entryMode === 'barcode'
+                      ? 'bg-[#2b221a] text-[#f4efe6]'
+                      : 'text-[#a59b8b] hover:text-[#f4efe6]'
+                  }`}
+                >
+                  <ScanBarcode className="w-3.5 h-3.5" />
+                  Barcode
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
+            {error && (
+              <div className="rounded-lg border border-[#b94444]/40 bg-[#9f2b2b]/15 px-4 py-2.5 text-sm text-[#f7b2b2]">
+                {error}
+              </div>
+            )}
+            {statusNote && (
+              <div className="rounded-lg border border-[#d4943a]/35 bg-[#d4943a]/10 px-4 py-2.5 text-sm text-[#f0c888]">
+                {statusNote}
+              </div>
+            )}
+
+            {entryMode === 'link' && !editingMovie && (
+              <div className="rounded-xl bg-[#14110f] border border-[#f4efe6]/10 p-4 space-y-3">
+                <p className="text-sm text-[#d8cfc0]">
+                  Paste a share link from Netflix, Prime Video, Apple TV+, Max, Disney+, Hulu, MUBI, Criterion Channel, Letterboxd, or IMDb.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={shareLinkInput}
+                    onChange={(e) => setShareLinkInput(e.target.value)}
+                    placeholder="https://www.netflix.com/title/..."
+                    className="flex-1 min-h-[44px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3.5 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={parsingLink}
+                    onClick={() => void handleParseShareLink()}
+                    className="min-h-[44px] px-4 rounded-lg bg-[#d4943a] text-[#14110f] font-semibold text-sm hover:bg-[#e3a84f] transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    {parsingLink ? 'Importing…' : 'Import Link'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {entryMode === 'barcode' && !editingMovie && (
+              <div className="rounded-xl bg-[#14110f] border border-[#f4efe6]/10 p-4 space-y-4">
+                <p className="text-sm text-[#d8cfc0]">
+                  Scan the UPC/EAN barcode on a Blu-ray, 4K UHD, or DVD case with your camera, or enter the digits manually.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setScannerOpen(true)}
+                  className="w-full min-h-[48px] rounded-lg bg-[#d4943a] text-[#14110f] font-semibold text-sm hover:bg-[#e3a84f] transition-colors inline-flex items-center justify-center gap-2"
+                >
+                  <ScanBarcode className="w-4 h-4" />
+                  Open Camera Scanner
+                </button>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={barcodeInput}
+                    onChange={(e) => setBarcodeInput(e.target.value)}
+                    placeholder="Enter barcode digits manually"
+                    className="flex-1 min-h-[44px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3.5 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={lookingUpBarcode || !barcodeInput.trim()}
+                    onClick={() => void runBarcodeLookup(barcodeInput.trim())}
+                    className="min-h-[44px] px-4 rounded-lg bg-[#2b221a] text-[#f4efe6] border border-[#f4efe6]/14 text-sm font-medium hover:bg-[#3a2e23] transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    {lookingUpBarcode ? 'Searching…' : 'Look Up'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <form id="movie-editor-form" onSubmit={handleSave} className="space-y-4">
+              <div className="flex flex-col sm:flex-row gap-4">
+                {previewPoster && (
+                  <div className="w-24 sm:w-28 shrink-0">
+                    <img
+                      src={previewPoster}
+                      alt="Movie poster preview"
+                      referrerPolicy="no-referrer"
+                      className="w-full aspect-[2/3] object-cover rounded border border-[#f4efe6]/14"
+                    />
+                  </div>
+                )}
+                <div className="flex-1 space-y-3">
+                  <div>
+                    <label htmlFor="movie-title" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                      Title *
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="movie-title"
+                        type="text"
+                        required
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        placeholder="Movie title"
+                        className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        disabled={searchingImdb}
+                        onClick={() => void handleImdbSearch()}
+                        className="min-h-[42px] px-3 rounded-lg bg-[#2b221a] border border-[#d4943a]/35 text-xs font-medium text-[#f0c078] hover:bg-[#3b2e23] transition-colors whitespace-nowrap disabled:opacity-50"
+                      >
+                        {searchingImdb ? 'Searching…' : 'IMDb Lookup'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label htmlFor="movie-list" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                        Shelf List *
+                      </label>
+                      <select
+                        id="movie-list"
+                        value={listId}
+                        onChange={(e) => setListId(Number(e.target.value))}
+                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                      >
+                        {lists.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}{l.isSharedWithMe ? ' (Shared)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="movie-year" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                        Year
+                      </label>
+                      <input
+                        id="movie-year"
+                        type="number"
+                        min={1888}
+                        max={2035}
+                        value={year}
+                        onChange={(e) => setYear(e.target.value)}
+                        placeholder="1999"
+                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                      />
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <label htmlFor="movie-runtime" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                        Runtime (min)
+                      </label>
+                      <input
+                        id="movie-runtime"
+                        type="number"
+                        min={1}
+                        max={999}
+                        value={runtimeMinutes}
+                        onChange={(e) => setRuntimeMinutes(e.target.value)}
+                        placeholder="118"
+                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* IMDb multiple match picker */}
+              {imdbMatches.length > 0 && (
+                <div className="rounded-xl bg-[#14110f] border border-[#d4943a]/25 p-3 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-[#f0c078]">IMDb Matches</span>
+                    <button
+                      type="button"
+                      onClick={() => setImdbMatches([])}
+                      className="text-xs text-[#a59b8b] hover:text-[#f4efe6]"
+                    >
+                      Hide
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-56 overflow-y-auto pr-1">
+                    {imdbMatches.map((m) => (
+                      <button
+                        key={m.imdbId}
+                        type="button"
+                        onClick={() => applyImdbMatch(m)}
+                        className={`flex items-center gap-3 p-2 rounded-lg text-left border transition-colors ${
+                          imdbId === m.imdbId
+                            ? 'bg-[#2b221a] border-[#d4943a]/60'
+                            : 'bg-[#1a1613] border-[#f4efe6]/10 hover:border-[#d4943a]/40'
+                        }`}
+                      >
+                        {safeExternalUrl(m.posterUrl) ? (
+                          <img
+                            src={safeExternalUrl(m.posterUrl)!}
+                            alt={m.title}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-14 object-cover rounded shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-14 rounded bg-[#2a231d] shrink-0" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-[#f4efe6] truncate">{m.title}</div>
+                          <div className="text-xs text-[#a59b8b] font-mono tabular-nums">
+                            {m.year || '—'} · {m.imdbId}
+                          </div>
+                          {m.stars && (
+                            <div className="text-[11px] text-[#8f8576] truncate">{m.stars}</div>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="movie-platform" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    Platform / Format
+                  </label>
+                  <select
+                    id="movie-platform"
+                    value={platformId}
+                    onChange={(e) => setPlatformId(e.target.value)}
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                  >
+                    <option value="">Unassigned</option>
+                    {platforms.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {selectedPlatform?.type === 'physical' ? (
+                  <div>
+                    <label htmlFor="movie-location" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                      Physical Location
+                    </label>
+                    <input
+                      id="movie-location"
+                      type="text"
+                      value={physicalLocation}
+                      onChange={(e) => setPhysicalLocation(e.target.value)}
+                      placeholder="Living room · Shelf A2"
+                      className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label htmlFor="movie-platform-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                      Streaming / Platform Link
+                    </label>
+                    <input
+                      id="movie-platform-url"
+                      type="url"
+                      value={platformUrl}
+                      onChange={(e) => setPlatformUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                    />
+                  </div>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="movie-director" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    Director
+                  </label>
+                  <input
+                    id="movie-director"
+                    type="text"
+                    value={director}
+                    onChange={(e) => setDirector(e.target.value)}
+                    placeholder="Director name"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="movie-genre" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    Genre
+                  </label>
+                  <input
+                    id="movie-genre"
+                    type="text"
+                    value={genre}
+                    onChange={(e) => setGenre(e.target.value)}
+                    placeholder="Drama, Sci-Fi, Noir…"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="movie-imdb-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    IMDb Link
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="movie-imdb-url"
+                      type="url"
+                      value={imdbUrl}
+                      onChange={(e) => setImdbUrl(e.target.value)}
+                      placeholder="https://www.imdb.com/title/tt..."
+                      className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                    />
+                    {safeExternalUrl(imdbUrl) && (
+                      <a
+                        href={safeExternalUrl(imdbUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        aria-label="Open IMDb page"
+                        className="min-w-[42px] min-h-[42px] rounded-lg bg-[#2b221a] flex items-center justify-center text-[#f0c078] hover:bg-[#3b2e23]"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="movie-poster-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    Poster Image URL
+                  </label>
+                  <input
+                    id="movie-poster-url"
+                    type="text"
+                    value={posterUrl}
+                    onChange={(e) => setPosterUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <div>
+                  <label htmlFor="movie-barcode" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    Barcode (UPC / EAN)
+                  </label>
+                  <input
+                    id="movie-barcode"
+                    type="text"
+                    value={barcode}
+                    onChange={(e) => setBarcode(e.target.value)}
+                    placeholder="Optional physical box barcode"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                </div>
+                <label className="mt-5 flex items-center gap-3 min-h-[42px] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={watched}
+                    onChange={(e) => setWatched(e.target.checked)}
+                    className="w-5 h-5 accent-[#d4943a] rounded"
+                  />
+                  <span className="text-sm font-medium text-[#f4efe6]">Mark as watched</span>
+                </label>
+              </div>
+
+              <div>
+                <label htmlFor="movie-synopsis" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                  Notes / Synopsis
+                </label>
+                <textarea
+                  id="movie-synopsis"
+                  rows={2}
+                  value={synopsis}
+                  onChange={(e) => setSynopsis(e.target.value)}
+                  placeholder="Short plot note or why you added it…"
+                  className="w-full rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 py-2 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none resize-none"
+                />
+              </div>
+            </form>
+          </div>
+
+          <div className="px-5 py-4 border-t border-[#f4efe6]/10 flex items-center justify-end gap-3 shrink-0 bg-[#181411]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-h-[44px] px-4 rounded-lg text-sm font-medium text-[#d8cfc0] bg-[#2a231d] hover:bg-[#382f27] transition-colors"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="movie-editor-form"
+              disabled={saving || !lists.length}
+              className="min-h-[44px] px-5 rounded-lg text-sm font-semibold text-[#14110f] bg-[#d4943a] hover:bg-[#e3a84f] transition-colors disabled:opacity-50"
+            >
+              {saving ? 'Saving…' : editingMovie ? 'Save Changes' : 'Add to Shelf'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <BarcodeScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={(code) => void runBarcodeLookup(code)}
+      />
+    </>
+  );
+};

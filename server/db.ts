@@ -1,0 +1,1661 @@
+import mysql from 'mysql2/promise';
+import { config, isLoopbackHost } from './config.ts';
+import type {
+  DbUser,
+  ListShare,
+  Movie,
+  MovieList,
+  MovieReview,
+  Platform,
+  PublicUser,
+  Recommendation,
+  ShareScope,
+  UserGroup,
+  UserRole,
+} from './types.ts';
+
+export type StorageDriver = 'mysql' | 'memory';
+
+let pool: mysql.Pool | null = null;
+let activeDriver: StorageDriver = 'memory';
+let initPromise: Promise<void> | null = null;
+let lastDbError: string | null = null;
+
+function shouldAllowPublicKeyRetrieval(): boolean {
+  const envVal = (config.mysql.allowPublicKeyRetrievalEnv || '').trim().toLowerCase();
+  if (envVal === 'true' || envVal === '1') return true;
+  if (envVal === 'false' || envVal === '0') {
+    // Still automatically enable for loopback hosts to support MySQL 8 caching_sha2_password
+    return isLoopbackHost(config.mysql.host);
+  }
+  return isLoopbackHost(config.mysql.host);
+}
+
+export function getMySqlConnectionOptions(): mysql.PoolOptions {
+  const host = config.mysql.host || '127.0.0.1';
+  const allowPublicKeyRetrieval = shouldAllowPublicKeyRetrieval();
+  const options: mysql.PoolOptions = {
+    host,
+    port: config.mysql.port,
+    user: config.mysql.user,
+    password: config.mysql.password,
+    database: config.mysql.database,
+    waitForConnections: true,
+    connectionLimit: 10,
+    queueLimit: 0,
+    charset: 'utf8mb4',
+    allowPublicKeyRetrieval,
+  };
+
+  if (config.mysql.ssl) {
+    options.ssl = {
+      rejectUnauthorized: true,
+    };
+  }
+
+  return options;
+}
+
+const DEFAULT_PLATFORMS: Array<{ name: string; type: 'streaming' | 'physical' | 'digital'; baseUrl: string }> = [
+  { name: 'Netflix', type: 'streaming', baseUrl: 'https://www.netflix.com' },
+  { name: 'Amazon Prime Video', type: 'streaming', baseUrl: 'https://www.primevideo.com' },
+  { name: 'Apple TV+', type: 'streaming', baseUrl: 'https://tv.apple.com' },
+  { name: 'Max', type: 'streaming', baseUrl: 'https://www.max.com' },
+  { name: 'Disney+', type: 'streaming', baseUrl: 'https://www.disneyplus.com' },
+  { name: 'Hulu', type: 'streaming', baseUrl: 'https://www.hulu.com' },
+  { name: 'The Criterion Channel', type: 'streaming', baseUrl: 'https://www.criterionchannel.com' },
+  { name: 'MUBI', type: 'streaming', baseUrl: 'https://mubi.com' },
+  { name: 'Tubi', type: 'streaming', baseUrl: 'https://tubitv.com' },
+  { name: 'Peacock', type: 'streaming', baseUrl: 'https://www.peacocktv.com' },
+  { name: 'Paramount+', type: 'streaming', baseUrl: 'https://www.paramountplus.com' },
+  { name: 'Blu-ray Shelf', type: 'physical', baseUrl: '' },
+  { name: '4K UHD Disc', type: 'physical', baseUrl: '' },
+  { name: 'DVD Collection', type: 'physical', baseUrl: '' },
+  { name: 'Digital Purchase', type: 'digital', baseUrl: '' },
+];
+
+// In-memory preview store used ONLY when MYSQL_HOST is not configured or unreachable in dev preview
+interface MemoryStore {
+  seq: Record<string, number>;
+  users: DbUser[];
+  resets: Array<{ id: number; userId: number; tokenHash: string; expiresAt: number; used: boolean }>;
+  platforms: Platform[];
+  groups: Array<{ id: number; name: string; ownerId: number; createdAt: string }>;
+  groupMembers: Array<{ groupId: number; userId: number }>;
+  lists: Array<{
+    id: number;
+    name: string;
+    description: string;
+    ownerId: number;
+    shareScope: ShareScope;
+    createdAt: string;
+  }>;
+  listShares: Array<{ id: number; listId: number; targetType: 'user' | 'group'; targetId: number }>;
+  movies: Array<{
+    id: number;
+    listId: number;
+    addedBy: number;
+    title: string;
+    year: number | null;
+    director: string;
+    genre: string;
+    runtimeMinutes: number | null;
+    synopsis: string;
+    posterUrl: string;
+    imdbId: string;
+    imdbUrl: string;
+    platformId: number | null;
+    platformUrl: string;
+    physicalLocation: string;
+    barcode: string;
+    watched: boolean;
+    watchedAt: string | null;
+    createdAt: string;
+  }>;
+  reviews: MovieReview[];
+  recommendations: Array<{
+    id: number;
+    fromUserId: number;
+    toUserId: number;
+    title: string;
+    year: number | null;
+    posterUrl: string;
+    imdbId: string;
+    imdbUrl: string;
+    platformId: number | null;
+    platformUrl: string;
+    message: string;
+    status: 'pending' | 'added' | 'dismissed';
+    createdAt: string;
+  }>;
+}
+
+const mem: MemoryStore = {
+  seq: {},
+  users: [],
+  resets: [],
+  platforms: [],
+  groups: [],
+  groupMembers: [],
+  lists: [],
+  listShares: [],
+  movies: [],
+  reviews: [],
+  recommendations: [],
+};
+
+function nextId(table: string): number {
+  mem.seq[table] = (mem.seq[table] || 0) + 1;
+  return mem.seq[table];
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function toPublicUser(u: DbUser): PublicUser {
+  return {
+    id: u.id,
+    email: u.email,
+    name: u.name,
+    role: u.role,
+    createdAt: u.createdAt,
+  };
+}
+
+function seedMemoryDefaults() {
+  if (mem.platforms.length === 0) {
+    for (const p of DEFAULT_PLATFORMS) {
+      mem.platforms.push({
+        id: nextId('platforms'),
+        name: p.name,
+        type: p.type,
+        baseUrl: p.baseUrl,
+        createdAt: nowIso(),
+      });
+    }
+  }
+}
+
+async function seedSampleCatalogForFirstAdmin(adminId: number) {
+  const lists = await getVisibleLists(adminId);
+  if (lists.length > 0) return;
+
+  const platforms = await getAllPlatforms();
+  const findPlatform = (name: string) => platforms.find((p) => p.name === name)?.id ?? null;
+
+  const watchlist = await createList(
+    adminId,
+    'Weekend Watchlist',
+    'Late-night noir, sci-fi classics, and festival picks waiting on deck.',
+    'private'
+  );
+  const favorites = await createList(
+    adminId,
+    'House Classics Shelf',
+    'Essential physical discs and shared favorites kept ready for movie night.',
+    'all'
+  );
+
+  const starterMovies = [
+    {
+      listId: watchlist.id,
+      title: 'Midnight Express',
+      year: 1978,
+      director: 'Alan Parker',
+      genre: 'Thriller',
+      runtimeMinutes: 121,
+      synopsis: 'A tense late-night neo-noir journey unfolding across rain-slicked railway platforms and shadowed stations.',
+      posterUrl: '/src/assets/images/poster_midnight_express_1797751575375.jpg',
+      imdbId: 'tt0077928',
+      imdbUrl: 'https://www.imdb.com/title/tt0077928/',
+      platformId: findPlatform('The Criterion Channel'),
+      platformUrl: 'https://www.criterionchannel.com',
+      physicalLocation: '',
+      barcode: '043396045217',
+      watched: false,
+    },
+    {
+      listId: watchlist.id,
+      title: 'Orbital Horizon',
+      year: 1984,
+      director: 'Elena Vance',
+      genre: 'Sci-Fi',
+      runtimeMinutes: 138,
+      synopsis: 'An exploratory crew charts a silent ringed gas giant on the outer frontier of the solar system.',
+      posterUrl: '/src/assets/images/poster_orbital_horizon_1797751575327.jpg',
+      imdbId: '',
+      imdbUrl: '',
+      platformId: findPlatform('4K UHD Disc'),
+      platformUrl: '',
+      physicalLocation: 'Living Room · Shelf A2',
+      barcode: '883929712345',
+      watched: false,
+    },
+    {
+      listId: favorites.id,
+      title: 'Coastal Summer',
+      year: 1996,
+      director: 'Marco Bellini',
+      genre: 'Drama',
+      runtimeMinutes: 108,
+      synopsis: 'Two old friends reunite for one golden Mediterranean summer along a cliffside village road.',
+      posterUrl: '/src/assets/images/poster_coastal_summer_1797751575491.jpg',
+      imdbId: '',
+      imdbUrl: '',
+      platformId: findPlatform('MUBI'),
+      platformUrl: 'https://mubi.com',
+      physicalLocation: '',
+      barcode: '',
+      watched: true,
+    },
+    {
+      listId: favorites.id,
+      title: 'The Clockwork Vault',
+      year: 1968,
+      director: 'Claire Moreau',
+      genre: 'Caper',
+      runtimeMinutes: 114,
+      synopsis: 'Three watchmakers orchestrate a silent art-deco bank heist during a citywide symphony gala.',
+      posterUrl: '/src/assets/images/poster_clockwork_heist_1797751576240.jpg',
+      imdbId: '',
+      imdbUrl: '',
+      platformId: findPlatform('Blu-ray Shelf'),
+      platformUrl: '',
+      physicalLocation: 'Den Cabinet · Row 1',
+      barcode: '024543188902',
+      watched: true,
+    },
+    {
+      listId: watchlist.id,
+      title: 'Cedar Valley',
+      year: 2019,
+      director: 'Hannah Brooks',
+      genre: 'Mystery',
+      runtimeMinutes: 126,
+      synopsis: 'A foggy Pacific Northwest highway leads a returning journalist to a quiet timber lodge holding decades-old secrets.',
+      posterUrl: '/src/assets/images/poster_cedar_valley_1797751577546.jpg',
+      imdbId: '',
+      imdbUrl: '',
+      platformId: findPlatform('Amazon Prime Video'),
+      platformUrl: 'https://www.primevideo.com',
+      physicalLocation: '',
+      barcode: '',
+      watched: false,
+    },
+  ];
+
+  for (const m of starterMovies) {
+    await createMovie(adminId, m);
+  }
+}
+
+async function initMySqlSchema(p: mysql.Pool): Promise<void> {
+  const statements = [
+    `CREATE TABLE IF NOT EXISTS users (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      email VARCHAR(255) NOT NULL UNIQUE,
+      name VARCHAR(120) NOT NULL,
+      password_hash VARCHAR(255) NOT NULL,
+      role ENUM('user','admin') NOT NULL DEFAULT 'user',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS password_resets (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      token_hash CHAR(64) NOT NULL,
+      expires_at DATETIME NOT NULL,
+      used TINYINT(1) NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_token_hash (token_hash),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS platforms (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL UNIQUE,
+      type ENUM('streaming','physical','digital') NOT NULL DEFAULT 'streaming',
+      base_url VARCHAR(500) NOT NULL DEFAULT '',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS user_groups (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(120) NOT NULL,
+      owner_id INT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS group_members (
+      group_id INT NOT NULL,
+      user_id INT NOT NULL,
+      PRIMARY KEY (group_id, user_id),
+      FOREIGN KEY (group_id) REFERENCES user_groups(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS movie_lists (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      name VARCHAR(160) NOT NULL,
+      description VARCHAR(500) NOT NULL DEFAULT '',
+      owner_id INT NOT NULL,
+      share_scope ENUM('private','all','custom') NOT NULL DEFAULT 'private',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS list_shares (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      list_id INT NOT NULL,
+      target_type ENUM('user','group') NOT NULL,
+      target_id INT NOT NULL,
+      UNIQUE KEY uniq_share (list_id, target_type, target_id),
+      FOREIGN KEY (list_id) REFERENCES movie_lists(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS movies (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      list_id INT NOT NULL,
+      added_by INT NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      year INT NULL,
+      director VARCHAR(255) NOT NULL DEFAULT '',
+      genre VARCHAR(120) NOT NULL DEFAULT '',
+      runtime_minutes INT NULL,
+      synopsis TEXT NOT NULL,
+      poster_url VARCHAR(1000) NOT NULL DEFAULT '',
+      imdb_id VARCHAR(32) NOT NULL DEFAULT '',
+      imdb_url VARCHAR(500) NOT NULL DEFAULT '',
+      platform_id INT NULL,
+      platform_url VARCHAR(1000) NOT NULL DEFAULT '',
+      physical_location VARCHAR(255) NOT NULL DEFAULT '',
+      barcode VARCHAR(64) NOT NULL DEFAULT '',
+      watched TINYINT(1) NOT NULL DEFAULT 0,
+      watched_at DATETIME NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_movies_list (list_id),
+      INDEX idx_movies_barcode (barcode),
+      FOREIGN KEY (list_id) REFERENCES movie_lists(id) ON DELETE CASCADE,
+      FOREIGN KEY (added_by) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (platform_id) REFERENCES platforms(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS movie_reviews (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      movie_id INT NOT NULL,
+      user_id INT NOT NULL,
+      rating TINYINT NOT NULL,
+      comment TEXT NOT NULL,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uniq_movie_user_review (movie_id, user_id),
+      FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS recommendations (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      from_user_id INT NOT NULL,
+      to_user_id INT NOT NULL,
+      title VARCHAR(255) NOT NULL,
+      year INT NULL,
+      poster_url VARCHAR(1000) NOT NULL DEFAULT '',
+      imdb_id VARCHAR(32) NOT NULL DEFAULT '',
+      imdb_url VARCHAR(500) NOT NULL DEFAULT '',
+      platform_id INT NULL,
+      platform_url VARCHAR(1000) NOT NULL DEFAULT '',
+      message VARCHAR(500) NOT NULL DEFAULT '',
+      status ENUM('pending','added','dismissed') NOT NULL DEFAULT 'pending',
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (from_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (to_user_id) REFERENCES users(id) ON DELETE CASCADE,
+      FOREIGN KEY (platform_id) REFERENCES platforms(id) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+  ];
+
+  for (const sql of statements) {
+    await p.query(sql);
+  }
+
+  const [existing] = await p.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM platforms');
+  const count = Number(existing[0]?.cnt || 0);
+  if (count === 0) {
+    for (const plat of DEFAULT_PLATFORMS) {
+      await p.execute(
+        'INSERT IGNORE INTO platforms (name, type, base_url) VALUES (?, ?, ?)',
+        [plat.name, plat.type, plat.baseUrl]
+      );
+    }
+  }
+}
+
+export async function ensureDbReady(): Promise<void> {
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    if (config.mysql.host) {
+      try {
+        const candidate = mysql.createPool(getMySqlConnectionOptions());
+        await candidate.query('SELECT 1');
+        await initMySqlSchema(candidate);
+        pool = candidate;
+        activeDriver = 'mysql';
+        lastDbError = null;
+        console.log(
+          `[Director] Connected to MySQL (${config.mysql.host}:${config.mysql.port}/${config.mysql.database}, allowPublicKeyRetrieval=${shouldAllowPublicKeyRetrieval()}, ssl=${config.mysql.ssl})`
+        );
+        return;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Unable to connect to MySQL';
+        lastDbError = msg;
+        console.warn(`[Director] MySQL unavailable (${msg}); falling back to in-memory preview store.`);
+      }
+    }
+    seedMemoryDefaults();
+    activeDriver = 'memory';
+  })();
+  return initPromise;
+}
+
+export function getStorageStatus() {
+  return {
+    driver: activeDriver,
+    mysqlConfigured: Boolean(config.mysql.host),
+    lastDbError,
+  };
+}
+
+// ---------- USERS ----------
+export async function countUsers(): Promise<number> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM users');
+    return Number(rows[0]?.cnt || 0);
+  }
+  return mem.users.length;
+}
+
+export async function getUserByEmail(email: string): Promise<DbUser | null> {
+  await ensureDbReady();
+  const normalized = email.trim().toLowerCase();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT id, email, name, password_hash, role, created_at FROM users WHERE email = ? LIMIT 1',
+      [normalized]
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      id: Number(r.id),
+      email: String(r.email),
+      name: String(r.name),
+      passwordHash: String(r.password_hash),
+      role: r.role as UserRole,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+  return mem.users.find((u) => u.email === normalized) || null;
+}
+
+export async function getUserById(id: number): Promise<DbUser | null> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT id, email, name, password_hash, role, created_at FROM users WHERE id = ? LIMIT 1',
+      [id]
+    );
+    const r = rows[0];
+    if (!r) return null;
+    return {
+      id: Number(r.id),
+      email: String(r.email),
+      name: String(r.name),
+      passwordHash: String(r.password_hash),
+      role: r.role as UserRole,
+      createdAt: new Date(r.created_at).toISOString(),
+    };
+  }
+  return mem.users.find((u) => u.id === id) || null;
+}
+
+export async function getAllUsers(): Promise<PublicUser[]> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.query<mysql.RowDataPacket[]>(
+      'SELECT id, email, name, role, created_at FROM users ORDER BY name ASC, id ASC'
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      email: String(r.email),
+      name: String(r.name),
+      role: r.role as UserRole,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+  return [...mem.users]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(toPublicUser);
+}
+
+export async function createUser(
+  email: string,
+  name: string,
+  passwordHash: string,
+  role: UserRole,
+  seedCatalog = false
+): Promise<PublicUser> {
+  await ensureDbReady();
+  const normalized = email.trim().toLowerCase();
+  const cleanName = name.trim();
+  let created: PublicUser;
+
+  if (activeDriver === 'mysql' && pool) {
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      'INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)',
+      [normalized, cleanName, passwordHash, role]
+    );
+    created = {
+      id: result.insertId,
+      email: normalized,
+      name: cleanName,
+      role,
+      createdAt: nowIso(),
+    };
+  } else {
+    if (mem.users.some((u) => u.email === normalized)) {
+      const err = new Error('Duplicate email') as Error & { code?: string };
+      err.code = 'ER_DUP_ENTRY';
+      throw err;
+    }
+    const user: DbUser = {
+      id: nextId('users'),
+      email: normalized,
+      name: cleanName,
+      passwordHash,
+      role,
+      createdAt: nowIso(),
+    };
+    mem.users.push(user);
+    created = toPublicUser(user);
+  }
+
+  if (seedCatalog) {
+    await seedSampleCatalogForFirstAdmin(created.id);
+  }
+  return created;
+}
+
+export async function updateUserRole(id: number, role: UserRole): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('UPDATE users SET role = ? WHERE id = ?', [role, id]);
+    return;
+  }
+  const u = mem.users.find((x) => x.id === id);
+  if (u) u.role = role;
+}
+
+export async function updateUserPassword(id: number, passwordHash: string): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('UPDATE users SET password_hash = ? WHERE id = ?', [passwordHash, id]);
+    return;
+  }
+  const u = mem.users.find((x) => x.id === id);
+  if (u) u.passwordHash = passwordHash;
+}
+
+export async function deleteUser(id: number): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('DELETE FROM users WHERE id = ?', [id]);
+    return;
+  }
+  mem.users = mem.users.filter((u) => u.id !== id);
+  const ownedGroupIds = new Set(mem.groups.filter((g) => g.ownerId === id).map((g) => g.id));
+  mem.groups = mem.groups.filter((g) => g.ownerId !== id);
+  mem.groupMembers = mem.groupMembers.filter((m) => m.userId !== id && !ownedGroupIds.has(m.groupId));
+  const ownedListIds = new Set(mem.lists.filter((l) => l.ownerId === id).map((l) => l.id));
+  mem.lists = mem.lists.filter((l) => l.ownerId !== id);
+  mem.listShares = mem.listShares.filter((s) => !ownedListIds.has(s.listId) && !(s.targetType === 'user' && s.targetId === id));
+  const removedMovieIds = new Set(mem.movies.filter((m) => ownedListIds.has(m.listId)).map((m) => m.id));
+  mem.movies = mem.movies.filter((m) => !ownedListIds.has(m.listId));
+  mem.reviews = mem.reviews.filter((r) => r.userId !== id && !removedMovieIds.has(r.movieId));
+  mem.recommendations = mem.recommendations.filter((r) => r.fromUserId !== id && r.toUserId !== id);
+}
+
+// ---------- PASSWORD RESETS ----------
+export async function createPasswordReset(userId: number, tokenHash: string, expiresAtMs: number): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      'INSERT INTO password_resets (user_id, token_hash, expires_at, used) VALUES (?, ?, ?, 0)',
+      [userId, tokenHash, new Date(expiresAtMs)]
+    );
+    return;
+  }
+  mem.resets.push({ id: nextId('resets'), userId, tokenHash, expiresAt: expiresAtMs, used: false });
+}
+
+export async function consumePasswordReset(tokenHash: string): Promise<number | null> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT id, user_id, expires_at, used FROM password_resets WHERE token_hash = ? LIMIT 1',
+      [tokenHash]
+    );
+    const r = rows[0];
+    if (!r || Number(r.used) === 1 || new Date(r.expires_at).getTime() < Date.now()) {
+      return null;
+    }
+    await pool.execute('UPDATE password_resets SET used = 1 WHERE id = ?', [Number(r.id)]);
+    return Number(r.user_id);
+  }
+  const found = mem.resets.find((x) => x.tokenHash === tokenHash && !x.used && x.expiresAt >= Date.now());
+  if (!found) return null;
+  found.used = true;
+  return found.userId;
+}
+
+// ---------- PLATFORMS ----------
+export async function getAllPlatforms(): Promise<Platform[]> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.query<mysql.RowDataPacket[]>(
+      'SELECT id, name, type, base_url, created_at FROM platforms ORDER BY type ASC, name ASC'
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      name: String(r.name),
+      type: r.type as 'streaming' | 'physical' | 'digital',
+      baseUrl: String(r.base_url || ''),
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+  }
+  return [...mem.platforms].sort((a, b) => a.type.localeCompare(b.type) || a.name.localeCompare(b.name));
+}
+
+export async function createPlatform(
+  name: string,
+  type: 'streaming' | 'physical' | 'digital',
+  baseUrl: string
+): Promise<Platform> {
+  await ensureDbReady();
+  const cleanName = name.trim();
+  const cleanUrl = baseUrl.trim();
+  if (activeDriver === 'mysql' && pool) {
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      'INSERT INTO platforms (name, type, base_url) VALUES (?, ?, ?)',
+      [cleanName, type, cleanUrl]
+    );
+    return { id: result.insertId, name: cleanName, type, baseUrl: cleanUrl, createdAt: nowIso() };
+  }
+  if (mem.platforms.some((p) => p.name.toLowerCase() === cleanName.toLowerCase())) {
+    const err = new Error('Platform already exists') as Error & { code?: string };
+    err.code = 'ER_DUP_ENTRY';
+    throw err;
+  }
+  const p: Platform = { id: nextId('platforms'), name: cleanName, type, baseUrl: cleanUrl, createdAt: nowIso() };
+  mem.platforms.push(p);
+  return p;
+}
+
+export async function updatePlatform(
+  id: number,
+  name: string,
+  type: 'streaming' | 'physical' | 'digital',
+  baseUrl: string
+): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      'UPDATE platforms SET name = ?, type = ?, base_url = ? WHERE id = ?',
+      [name.trim(), type, baseUrl.trim(), id]
+    );
+    return;
+  }
+  const p = mem.platforms.find((x) => x.id === id);
+  if (p) {
+    p.name = name.trim();
+    p.type = type;
+    p.baseUrl = baseUrl.trim();
+  }
+}
+
+export async function deletePlatform(id: number): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('DELETE FROM platforms WHERE id = ?', [id]);
+    return;
+  }
+  mem.platforms = mem.platforms.filter((p) => p.id !== id);
+  mem.movies.forEach((m) => {
+    if (m.platformId === id) m.platformId = null;
+  });
+}
+
+// ---------- GROUPS ----------
+export async function getUserGroups(userId: number): Promise<UserGroup[]> {
+  await ensureDbReady();
+  const users = await getAllUsers();
+  const userMap = new Map(users.map((u) => [u.id, u]));
+
+  if (activeDriver === 'mysql' && pool) {
+    const [groupRows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT DISTINCT g.id, g.name, g.owner_id, g.created_at
+       FROM user_groups g
+       LEFT JOIN group_members gm ON gm.group_id = g.id
+       WHERE g.owner_id = ? OR gm.user_id = ?
+       ORDER BY g.name ASC`,
+      [userId, userId]
+    );
+    if (groupRows.length === 0) return [];
+    const groupIds = groupRows.map((g) => Number(g.id));
+    const placeholders = groupIds.map(() => '?').join(',');
+    const [memberRows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT group_id, user_id FROM group_members WHERE group_id IN (${placeholders})`,
+      groupIds
+    );
+    const byGroup = new Map<number, number[]>();
+    for (const mr of memberRows) {
+      const gid = Number(mr.group_id);
+      const list = byGroup.get(gid) || [];
+      list.push(Number(mr.user_id));
+      byGroup.set(gid, list);
+    }
+    return groupRows.map((g) => {
+      const gid = Number(g.id);
+      const mIds = byGroup.get(gid) || [];
+      return {
+        id: gid,
+        name: String(g.name),
+        ownerId: Number(g.owner_id),
+        ownerName: userMap.get(Number(g.owner_id))?.name || 'Unknown',
+        memberIds: mIds,
+        members: mIds
+          .map((id) => userMap.get(id))
+          .filter((u): u is PublicUser => Boolean(u))
+          .map((u) => ({ id: u.id, name: u.name, email: u.email })),
+        createdAt: new Date(g.created_at).toISOString(),
+      };
+    });
+  }
+
+  return mem.groups
+    .filter((g) => g.ownerId === userId || mem.groupMembers.some((m) => m.groupId === g.id && m.userId === userId))
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map((g) => {
+      const mIds = mem.groupMembers.filter((m) => m.groupId === g.id).map((m) => m.userId);
+      return {
+        id: g.id,
+        name: g.name,
+        ownerId: g.ownerId,
+        ownerName: userMap.get(g.ownerId)?.name || 'Unknown',
+        memberIds: mIds,
+        members: mIds
+          .map((id) => userMap.get(id))
+          .filter((u): u is PublicUser => Boolean(u))
+          .map((u) => ({ id: u.id, name: u.name, email: u.email })),
+        createdAt: g.createdAt,
+      };
+    });
+}
+
+export async function createGroup(ownerId: number, name: string, memberIds: number[]): Promise<UserGroup> {
+  await ensureDbReady();
+  const uniqueMembers = [...new Set(memberIds.filter((id) => Number.isInteger(id) && id > 0))];
+
+  let groupId: number;
+  if (activeDriver === 'mysql' && pool) {
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      'INSERT INTO user_groups (name, owner_id) VALUES (?, ?)',
+      [name.trim(), ownerId]
+    );
+    groupId = result.insertId;
+    for (const uid of uniqueMembers) {
+      await pool.execute('INSERT IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)', [groupId, uid]);
+    }
+  } else {
+    groupId = nextId('groups');
+    mem.groups.push({ id: groupId, name: name.trim(), ownerId, createdAt: nowIso() });
+    for (const uid of uniqueMembers) {
+      mem.groupMembers.push({ groupId, userId: uid });
+    }
+  }
+  const all = await getUserGroups(ownerId);
+  return all.find((g) => g.id === groupId)!;
+}
+
+export async function updateGroup(groupId: number, ownerId: number, name: string, memberIds: number[]): Promise<boolean> {
+  await ensureDbReady();
+  const uniqueMembers = [...new Set(memberIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT owner_id FROM user_groups WHERE id = ? LIMIT 1',
+      [groupId]
+    );
+    if (!rows[0] || Number(rows[0].owner_id) !== ownerId) return false;
+    await pool.execute('UPDATE user_groups SET name = ? WHERE id = ?', [name.trim(), groupId]);
+    await pool.execute('DELETE FROM group_members WHERE group_id = ?', [groupId]);
+    for (const uid of uniqueMembers) {
+      await pool.execute('INSERT IGNORE INTO group_members (group_id, user_id) VALUES (?, ?)', [groupId, uid]);
+    }
+    return true;
+  }
+  const g = mem.groups.find((x) => x.id === groupId && x.ownerId === ownerId);
+  if (!g) return false;
+  g.name = name.trim();
+  mem.groupMembers = mem.groupMembers.filter((m) => m.groupId !== groupId);
+  for (const uid of uniqueMembers) {
+    mem.groupMembers.push({ groupId, userId: uid });
+  }
+  return true;
+}
+
+export async function deleteGroup(groupId: number, ownerId: number): Promise<boolean> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [res] = await pool.execute<mysql.ResultSetHeader>(
+      'DELETE FROM user_groups WHERE id = ? AND owner_id = ?',
+      [groupId, ownerId]
+    );
+    if (res.affectedRows > 0) {
+      await pool.execute("DELETE FROM list_shares WHERE target_type = 'group' AND target_id = ?", [groupId]);
+      return true;
+    }
+    return false;
+  }
+  const before = mem.groups.length;
+  mem.groups = mem.groups.filter((g) => !(g.id === groupId && g.ownerId === ownerId));
+  if (mem.groups.length === before) return false;
+  mem.groupMembers = mem.groupMembers.filter((m) => m.groupId !== groupId);
+  mem.listShares = mem.listShares.filter((s) => !(s.targetType === 'group' && s.targetId === groupId));
+  return true;
+}
+
+// ---------- LISTS ----------
+async function getUserMemberGroupIds(userId: number): Promise<Set<number>> {
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT g.id FROM user_groups g LEFT JOIN group_members gm ON gm.group_id = g.id WHERE g.owner_id = ? OR gm.user_id = ?',
+      [userId, userId]
+    );
+    return new Set(rows.map((r) => Number(r.id)));
+  }
+  const set = new Set<number>();
+  for (const g of mem.groups) {
+    if (g.ownerId === userId) set.add(g.id);
+  }
+  for (const m of mem.groupMembers) {
+    if (m.userId === userId) set.add(m.groupId);
+  }
+  return set;
+}
+
+export async function getVisibleLists(userId: number): Promise<MovieList[]> {
+  await ensureDbReady();
+  const users = await getAllUsers();
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const myGroupIds = await getUserMemberGroupIds(userId);
+
+  let rawLists: Array<{ id: number; name: string; description: string; ownerId: number; shareScope: ShareScope; createdAt: string }> = [];
+  let rawShares: Array<{ id: number; listId: number; targetType: 'user' | 'group'; targetId: number }> = [];
+  let groupNameMap = new Map<number, string>();
+  let movieCounts = new Map<number, { total: number; watched: number }>();
+
+  if (activeDriver === 'mysql' && pool) {
+    const [lRows] = await pool.query<mysql.RowDataPacket[]>(
+      'SELECT id, name, description, owner_id, share_scope, created_at FROM movie_lists ORDER BY created_at ASC'
+    );
+    rawLists = lRows.map((r) => ({
+      id: Number(r.id),
+      name: String(r.name),
+      description: String(r.description || ''),
+      ownerId: Number(r.owner_id),
+      shareScope: r.share_scope as ShareScope,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+    const [sRows] = await pool.query<mysql.RowDataPacket[]>(
+      'SELECT id, list_id, target_type, target_id FROM list_shares'
+    );
+    rawShares = sRows.map((r) => ({
+      id: Number(r.id),
+      listId: Number(r.list_id),
+      targetType: r.target_type as 'user' | 'group',
+      targetId: Number(r.target_id),
+    }));
+    const [gRows] = await pool.query<mysql.RowDataPacket[]>('SELECT id, name FROM user_groups');
+    for (const g of gRows) groupNameMap.set(Number(g.id), String(g.name));
+    const [cRows] = await pool.query<mysql.RowDataPacket[]>(
+      'SELECT list_id, COUNT(*) AS total, SUM(CASE WHEN watched = 1 THEN 1 ELSE 0 END) AS watched FROM movies GROUP BY list_id'
+    );
+    for (const c of cRows) {
+      movieCounts.set(Number(c.list_id), { total: Number(c.total || 0), watched: Number(c.watched || 0) });
+    }
+  } else {
+    rawLists = [...mem.lists];
+    rawShares = [...mem.listShares];
+    for (const g of mem.groups) groupNameMap.set(g.id, g.name);
+    for (const m of mem.movies) {
+      const cur = movieCounts.get(m.listId) || { total: 0, watched: 0 };
+      cur.total += 1;
+      if (m.watched) cur.watched += 1;
+      movieCounts.set(m.listId, cur);
+    }
+  }
+
+  const visible: MovieList[] = [];
+  for (const l of rawLists) {
+    const sharesForList: ListShare[] = rawShares
+      .filter((s) => s.listId === l.id)
+      .map((s) => ({
+        id: s.id,
+        listId: s.listId,
+        targetType: s.targetType,
+        targetId: s.targetId,
+        targetName:
+          s.targetType === 'user'
+            ? userMap.get(s.targetId)?.name || 'User'
+            : groupNameMap.get(s.targetId) || 'Group',
+      }));
+
+    const isOwner = l.ownerId === userId;
+    const sharedDirectly = sharesForList.some((s) => s.targetType === 'user' && s.targetId === userId);
+    const matchingGroup = sharesForList.find((s) => s.targetType === 'group' && myGroupIds.has(s.targetId));
+    const sharedWithAll = l.shareScope === 'all';
+
+    if (!isOwner && !sharedWithAll && !sharedDirectly && !matchingGroup) {
+      continue;
+    }
+
+    const ownerName = userMap.get(l.ownerId)?.name || 'Unknown';
+    let sharedReason = '';
+    if (!isOwner) {
+      if (matchingGroup) {
+        sharedReason = `Shared by ${ownerName} · Group: ${matchingGroup.targetName}`;
+      } else if (sharedDirectly) {
+        sharedReason = `Shared with you by ${ownerName}`;
+      } else {
+        sharedReason = `Shared with everyone by ${ownerName}`;
+      }
+    } else if (l.shareScope === 'all') {
+      sharedReason = 'Shared with everyone';
+    } else if (sharesForList.length > 0) {
+      sharedReason = `Shared with ${sharesForList.length} ${sharesForList.length === 1 ? 'recipient' : 'recipients'}`;
+    }
+
+    const counts = movieCounts.get(l.id) || { total: 0, watched: 0 };
+    visible.push({
+      id: l.id,
+      name: l.name,
+      description: l.description,
+      ownerId: l.ownerId,
+      ownerName,
+      shareScope: l.shareScope,
+      shares: sharesForList,
+      isSharedWithMe: !isOwner,
+      sharedReason,
+      movieCount: counts.total,
+      watchedCount: counts.watched,
+      createdAt: l.createdAt,
+    });
+  }
+
+  return visible.sort((a, b) => Number(a.isSharedWithMe) - Number(b.isSharedWithMe) || a.name.localeCompare(b.name));
+}
+
+export async function canUserSeeList(userId: number, listId: number): Promise<boolean> {
+  const lists = await getVisibleLists(userId);
+  return lists.some((l) => l.id === listId);
+}
+
+export async function createList(
+  ownerId: number,
+  name: string,
+  description: string,
+  shareScope: ShareScope,
+  shares: Array<{ targetType: 'user' | 'group'; targetId: number }> = []
+): Promise<MovieList> {
+  await ensureDbReady();
+  let listId: number;
+  if (activeDriver === 'mysql' && pool) {
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      'INSERT INTO movie_lists (name, description, owner_id, share_scope) VALUES (?, ?, ?, ?)',
+      [name.trim(), description.trim(), ownerId, shareScope]
+    );
+    listId = result.insertId;
+    if (shareScope === 'custom') {
+      for (const s of shares) {
+        await pool.execute(
+          'INSERT IGNORE INTO list_shares (list_id, target_type, target_id) VALUES (?, ?, ?)',
+          [listId, s.targetType, s.targetId]
+        );
+      }
+    }
+  } else {
+    listId = nextId('lists');
+    mem.lists.push({
+      id: listId,
+      name: name.trim(),
+      description: description.trim(),
+      ownerId,
+      shareScope,
+      createdAt: nowIso(),
+    });
+    if (shareScope === 'custom') {
+      for (const s of shares) {
+        mem.listShares.push({ id: nextId('listShares'), listId, targetType: s.targetType, targetId: s.targetId });
+      }
+    }
+  }
+  const lists = await getVisibleLists(ownerId);
+  return lists.find((l) => l.id === listId)!;
+}
+
+export async function updateList(
+  listId: number,
+  ownerId: number,
+  name: string,
+  description: string,
+  shareScope: ShareScope,
+  shares: Array<{ targetType: 'user' | 'group'; targetId: number }>
+): Promise<boolean> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT owner_id FROM movie_lists WHERE id = ? LIMIT 1',
+      [listId]
+    );
+    if (!rows[0] || Number(rows[0].owner_id) !== ownerId) return false;
+    await pool.execute(
+      'UPDATE movie_lists SET name = ?, description = ?, share_scope = ? WHERE id = ?',
+      [name.trim(), description.trim(), shareScope, listId]
+    );
+    await pool.execute('DELETE FROM list_shares WHERE list_id = ?', [listId]);
+    if (shareScope === 'custom') {
+      for (const s of shares) {
+        await pool.execute(
+          'INSERT IGNORE INTO list_shares (list_id, target_type, target_id) VALUES (?, ?, ?)',
+          [listId, s.targetType, s.targetId]
+        );
+      }
+    }
+    return true;
+  }
+  const l = mem.lists.find((x) => x.id === listId && x.ownerId === ownerId);
+  if (!l) return false;
+  l.name = name.trim();
+  l.description = description.trim();
+  l.shareScope = shareScope;
+  mem.listShares = mem.listShares.filter((s) => s.listId !== listId);
+  if (shareScope === 'custom') {
+    for (const s of shares) {
+      mem.listShares.push({ id: nextId('listShares'), listId, targetType: s.targetType, targetId: s.targetId });
+    }
+  }
+  return true;
+}
+
+export async function deleteList(listId: number, ownerId: number, isAdmin: boolean): Promise<boolean> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [res] = isAdmin
+      ? await pool.execute<mysql.ResultSetHeader>('DELETE FROM movie_lists WHERE id = ?', [listId])
+      : await pool.execute<mysql.ResultSetHeader>('DELETE FROM movie_lists WHERE id = ? AND owner_id = ?', [listId, ownerId]);
+    return res.affectedRows > 0;
+  }
+  const target = mem.lists.find((l) => l.id === listId && (isAdmin || l.ownerId === ownerId));
+  if (!target) return false;
+  mem.lists = mem.lists.filter((l) => l.id !== listId);
+  mem.listShares = mem.listShares.filter((s) => s.listId !== listId);
+  const removedMovieIds = new Set(mem.movies.filter((m) => m.listId === listId).map((m) => m.id));
+  mem.movies = mem.movies.filter((m) => m.listId !== listId);
+  mem.reviews = mem.reviews.filter((r) => !removedMovieIds.has(r.movieId));
+  return true;
+}
+
+// ---------- MOVIES ----------
+export interface MovieInput {
+  listId: number;
+  title: string;
+  year?: number | null;
+  director?: string;
+  genre?: string;
+  runtimeMinutes?: number | null;
+  synopsis?: string;
+  posterUrl?: string;
+  imdbId?: string;
+  imdbUrl?: string;
+  platformId?: number | null;
+  platformUrl?: string;
+  physicalLocation?: string;
+  barcode?: string;
+  watched?: boolean;
+}
+
+export async function getVisibleMovies(userId: number, filterListId?: number): Promise<Movie[]> {
+  await ensureDbReady();
+  const visibleLists = await getVisibleLists(userId);
+  const listMap = new Map(visibleLists.map((l) => [l.id, l]));
+  const allowedListIds = filterListId
+    ? visibleLists.filter((l) => l.id === filterListId).map((l) => l.id)
+    : visibleLists.map((l) => l.id);
+
+  if (allowedListIds.length === 0) return [];
+
+  const users = await getAllUsers();
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const platforms = await getAllPlatforms();
+  const platformMap = new Map(platforms.map((p) => [p.id, p]));
+
+  let rawMovies: Array<{
+    id: number;
+    listId: number;
+    addedBy: number;
+    title: string;
+    year: number | null;
+    director: string;
+    genre: string;
+    runtimeMinutes: number | null;
+    synopsis: string;
+    posterUrl: string;
+    imdbId: string;
+    imdbUrl: string;
+    platformId: number | null;
+    platformUrl: string;
+    physicalLocation: string;
+    barcode: string;
+    watched: boolean;
+    watchedAt: string | null;
+    createdAt: string;
+  }> = [];
+  let rawReviews: MovieReview[] = [];
+
+  if (activeDriver === 'mysql' && pool) {
+    const placeholders = allowedListIds.map(() => '?').join(',');
+    const [mRows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT id, list_id, added_by, title, year, director, genre, runtime_minutes, synopsis,
+              poster_url, imdb_id, imdb_url, platform_id, platform_url, physical_location,
+              barcode, watched, watched_at, created_at
+       FROM movies
+       WHERE list_id IN (${placeholders})
+       ORDER BY created_at DESC`,
+      allowedListIds
+    );
+    rawMovies = mRows.map((r) => ({
+      id: Number(r.id),
+      listId: Number(r.list_id),
+      addedBy: Number(r.added_by),
+      title: String(r.title),
+      year: r.year !== null ? Number(r.year) : null,
+      director: String(r.director || ''),
+      genre: String(r.genre || ''),
+      runtimeMinutes: r.runtime_minutes !== null ? Number(r.runtime_minutes) : null,
+      synopsis: String(r.synopsis || ''),
+      posterUrl: String(r.poster_url || ''),
+      imdbId: String(r.imdb_id || ''),
+      imdbUrl: String(r.imdb_url || ''),
+      platformId: r.platform_id !== null ? Number(r.platform_id) : null,
+      platformUrl: String(r.platform_url || ''),
+      physicalLocation: String(r.physical_location || ''),
+      barcode: String(r.barcode || ''),
+      watched: Number(r.watched) === 1,
+      watchedAt: r.watched_at ? new Date(r.watched_at).toISOString() : null,
+      createdAt: new Date(r.created_at).toISOString(),
+    }));
+
+    if (rawMovies.length > 0) {
+      const mIds = rawMovies.map((m) => m.id);
+      const mp = mIds.map(() => '?').join(',');
+      const [rRows] = await pool.execute<mysql.RowDataPacket[]>(
+        `SELECT id, movie_id, user_id, rating, comment, created_at, updated_at
+         FROM movie_reviews WHERE movie_id IN (${mp})`,
+        mIds
+      );
+      rawReviews = rRows.map((r) => ({
+        id: Number(r.id),
+        movieId: Number(r.movie_id),
+        userId: Number(r.user_id),
+        userName: userMap.get(Number(r.user_id))?.name || 'Member',
+        rating: Number(r.rating),
+        comment: String(r.comment || ''),
+        createdAt: new Date(r.created_at).toISOString(),
+        updatedAt: new Date(r.updated_at).toISOString(),
+      }));
+    }
+  } else {
+    const allowedSet = new Set(allowedListIds);
+    rawMovies = mem.movies.filter((m) => allowedSet.has(m.listId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const mSet = new Set(rawMovies.map((m) => m.id));
+    rawReviews = mem.reviews
+      .filter((r) => mSet.has(r.movieId))
+      .map((r) => ({ ...r, userName: userMap.get(r.userId)?.name || r.userName }));
+  }
+
+  const reviewsByMovie = new Map<number, MovieReview[]>();
+  for (const rev of rawReviews) {
+    const arr = reviewsByMovie.get(rev.movieId) || [];
+    arr.push(rev);
+    reviewsByMovie.set(rev.movieId, arr);
+  }
+
+  return rawMovies.map((m) => {
+    const plat = m.platformId ? platformMap.get(m.platformId) : undefined;
+    const revs = reviewsByMovie.get(m.id) || [];
+    const avg = revs.length > 0 ? Math.round((revs.reduce((acc, r) => acc + r.rating, 0) / revs.length) * 10) / 10 : null;
+    const userReview = revs.find((r) => r.userId === userId) || null;
+    return {
+      ...m,
+      listName: listMap.get(m.listId)?.name || 'Shelf',
+      addedByName: userMap.get(m.addedBy)?.name || 'Member',
+      platformName: plat?.name || (m.physicalLocation ? 'Physical Copy' : 'Unassigned'),
+      platformType: plat?.type || (m.physicalLocation ? 'physical' : 'streaming'),
+      avgRating: avg,
+      reviewCount: revs.length,
+      userReview,
+    };
+  });
+}
+
+export async function getMovieByIdForUser(userId: number, movieId: number): Promise<Movie | null> {
+  const all = await getVisibleMovies(userId);
+  return all.find((m) => m.id === movieId) || null;
+}
+
+export async function createMovie(userId: number, input: MovieInput): Promise<Movie> {
+  await ensureDbReady();
+  const watched = Boolean(input.watched);
+  const watchedAt = watched ? new Date() : null;
+  let movieId: number;
+
+  if (activeDriver === 'mysql' && pool) {
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      `INSERT INTO movies (
+        list_id, added_by, title, year, director, genre, runtime_minutes, synopsis,
+        poster_url, imdb_id, imdb_url, platform_id, platform_url, physical_location,
+        barcode, watched, watched_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.listId,
+        userId,
+        input.title.trim(),
+        input.year ?? null,
+        (input.director || '').trim(),
+        (input.genre || '').trim(),
+        input.runtimeMinutes ?? null,
+        (input.synopsis || '').trim(),
+        (input.posterUrl || '').trim(),
+        (input.imdbId || '').trim(),
+        (input.imdbUrl || '').trim(),
+        input.platformId ?? null,
+        (input.platformUrl || '').trim(),
+        (input.physicalLocation || '').trim(),
+        (input.barcode || '').trim(),
+        watched ? 1 : 0,
+        watchedAt,
+      ]
+    );
+    movieId = result.insertId;
+  } else {
+    movieId = nextId('movies');
+    mem.movies.push({
+      id: movieId,
+      listId: input.listId,
+      addedBy: userId,
+      title: input.title.trim(),
+      year: input.year ?? null,
+      director: (input.director || '').trim(),
+      genre: (input.genre || '').trim(),
+      runtimeMinutes: input.runtimeMinutes ?? null,
+      synopsis: (input.synopsis || '').trim(),
+      posterUrl: (input.posterUrl || '').trim(),
+      imdbId: (input.imdbId || '').trim(),
+      imdbUrl: (input.imdbUrl || '').trim(),
+      platformId: input.platformId ?? null,
+      platformUrl: (input.platformUrl || '').trim(),
+      physicalLocation: (input.physicalLocation || '').trim(),
+      barcode: (input.barcode || '').trim(),
+      watched,
+      watchedAt: watchedAt ? watchedAt.toISOString() : null,
+      createdAt: nowIso(),
+    });
+  }
+
+  return (await getMovieByIdForUser(userId, movieId))!;
+}
+
+export async function updateMovie(userId: number, movieId: number, input: Partial<MovieInput>): Promise<Movie | null> {
+  const existing = await getMovieByIdForUser(userId, movieId);
+  if (!existing) return null;
+
+  const nextListId = input.listId ?? existing.listId;
+  if (nextListId !== existing.listId) {
+    const canMove = await canUserSeeList(userId, nextListId);
+    if (!canMove) return null;
+  }
+
+  const nextWatched = input.watched !== undefined ? Boolean(input.watched) : existing.watched;
+  const nextWatchedAt = nextWatched ? (existing.watchedAt || nowIso()) : null;
+
+  const merged = {
+    listId: nextListId,
+    title: input.title !== undefined ? input.title.trim() : existing.title,
+    year: input.year !== undefined ? input.year : existing.year,
+    director: input.director !== undefined ? input.director.trim() : existing.director,
+    genre: input.genre !== undefined ? input.genre.trim() : existing.genre,
+    runtimeMinutes: input.runtimeMinutes !== undefined ? input.runtimeMinutes : existing.runtimeMinutes,
+    synopsis: input.synopsis !== undefined ? input.synopsis.trim() : existing.synopsis,
+    posterUrl: input.posterUrl !== undefined ? input.posterUrl.trim() : existing.posterUrl,
+    imdbId: input.imdbId !== undefined ? input.imdbId.trim() : existing.imdbId,
+    imdbUrl: input.imdbUrl !== undefined ? input.imdbUrl.trim() : existing.imdbUrl,
+    platformId: input.platformId !== undefined ? input.platformId : existing.platformId,
+    platformUrl: input.platformUrl !== undefined ? input.platformUrl.trim() : existing.platformUrl,
+    physicalLocation: input.physicalLocation !== undefined ? input.physicalLocation.trim() : existing.physicalLocation,
+    barcode: input.barcode !== undefined ? input.barcode.trim() : existing.barcode,
+    watched: nextWatched,
+    watchedAt: nextWatchedAt,
+  };
+
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      `UPDATE movies SET
+        list_id = ?, title = ?, year = ?, director = ?, genre = ?, runtime_minutes = ?,
+        synopsis = ?, poster_url = ?, imdb_id = ?, imdb_url = ?, platform_id = ?,
+        platform_url = ?, physical_location = ?, barcode = ?, watched = ?, watched_at = ?
+       WHERE id = ?`,
+      [
+        merged.listId,
+        merged.title,
+        merged.year,
+        merged.director,
+        merged.genre,
+        merged.runtimeMinutes,
+        merged.synopsis,
+        merged.posterUrl,
+        merged.imdbId,
+        merged.imdbUrl,
+        merged.platformId,
+        merged.platformUrl,
+        merged.physicalLocation,
+        merged.barcode,
+        merged.watched ? 1 : 0,
+        merged.watchedAt ? new Date(merged.watchedAt) : null,
+        movieId,
+      ]
+    );
+  } else {
+    const m = mem.movies.find((x) => x.id === movieId);
+    if (m) Object.assign(m, merged);
+  }
+
+  return getMovieByIdForUser(userId, movieId);
+}
+
+export async function deleteMovie(userId: number, movieId: number, isAdmin: boolean): Promise<boolean> {
+  const existing = await getMovieByIdForUser(userId, movieId);
+  if (!existing) return false;
+
+  if (!isAdmin && existing.addedBy !== userId) {
+    const lists = await getVisibleLists(userId);
+    const list = lists.find((l) => l.id === existing.listId);
+    if (!list || list.ownerId !== userId) return false;
+  }
+
+  if (activeDriver === 'mysql' && pool) {
+    const [res] = await pool.execute<mysql.ResultSetHeader>('DELETE FROM movies WHERE id = ?', [movieId]);
+    return res.affectedRows > 0;
+  }
+  mem.movies = mem.movies.filter((m) => m.id !== movieId);
+  mem.reviews = mem.reviews.filter((r) => r.movieId !== movieId);
+  return true;
+}
+
+// ---------- REVIEWS ----------
+export async function getMovieReviews(movieId: number): Promise<MovieReview[]> {
+  await ensureDbReady();
+  const users = await getAllUsers();
+  const userMap = new Map(users.map((u) => [u.id, u]));
+
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT id, movie_id, user_id, rating, comment, created_at, updated_at FROM movie_reviews WHERE movie_id = ? ORDER BY updated_at DESC',
+      [movieId]
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      movieId: Number(r.movie_id),
+      userId: Number(r.user_id),
+      userName: userMap.get(Number(r.user_id))?.name || 'Member',
+      rating: Number(r.rating),
+      comment: String(r.comment || ''),
+      createdAt: new Date(r.created_at).toISOString(),
+      updatedAt: new Date(r.updated_at).toISOString(),
+    }));
+  }
+
+  return mem.reviews
+    .filter((r) => r.movieId === movieId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .map((r) => ({ ...r, userName: userMap.get(r.userId)?.name || r.userName }));
+}
+
+export async function upsertReview(
+  movieId: number,
+  userId: number,
+  userName: string,
+  rating: number,
+  comment: string
+): Promise<MovieReview> {
+  await ensureDbReady();
+  const clamped = Math.max(1, Math.min(5, Math.round(rating)));
+  const cleanComment = comment.trim();
+
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      `INSERT INTO movie_reviews (movie_id, user_id, rating, comment)
+       VALUES (?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE rating = VALUES(rating), comment = VALUES(comment), updated_at = CURRENT_TIMESTAMP`,
+      [movieId, userId, clamped, cleanComment]
+    );
+    const revs = await getMovieReviews(movieId);
+    return revs.find((r) => r.userId === userId)!;
+  }
+
+  const existing = mem.reviews.find((r) => r.movieId === movieId && r.userId === userId);
+  if (existing) {
+    existing.rating = clamped;
+    existing.comment = cleanComment;
+    existing.updatedAt = nowIso();
+    return { ...existing };
+  }
+  const rev: MovieReview = {
+    id: nextId('reviews'),
+    movieId,
+    userId,
+    userName,
+    rating: clamped,
+    comment: cleanComment,
+    createdAt: nowIso(),
+    updatedAt: nowIso(),
+  };
+  mem.reviews.push(rev);
+  return { ...rev };
+}
+
+export async function deleteReview(reviewId: number, userId: number, isAdmin: boolean): Promise<boolean> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [res] = isAdmin
+      ? await pool.execute<mysql.ResultSetHeader>('DELETE FROM movie_reviews WHERE id = ?', [reviewId])
+      : await pool.execute<mysql.ResultSetHeader>(
+          'DELETE FROM movie_reviews WHERE id = ? AND user_id = ?',
+          [reviewId, userId]
+        );
+    return res.affectedRows > 0;
+  }
+  const before = mem.reviews.length;
+  mem.reviews = mem.reviews.filter((r) => !(r.id === reviewId && (isAdmin || r.userId === userId)));
+  return mem.reviews.length < before;
+}
+
+// ---------- RECOMMENDATIONS ----------
+export async function getRecommendationsForUser(userId: number): Promise<{
+  incoming: Recommendation[];
+  sent: Recommendation[];
+}> {
+  await ensureDbReady();
+  const users = await getAllUsers();
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const platforms = await getAllPlatforms();
+  const platformMap = new Map(platforms.map((p) => [p.id, p]));
+
+  const decorate = (r: {
+    id: number;
+    fromUserId: number;
+    toUserId: number;
+    title: string;
+    year: number | null;
+    posterUrl: string;
+    imdbId: string;
+    imdbUrl: string;
+    platformId: number | null;
+    platformUrl: string;
+    message: string;
+    status: 'pending' | 'added' | 'dismissed';
+    createdAt: string;
+  }): Recommendation => ({
+    ...r,
+    fromUserName: userMap.get(r.fromUserId)?.name || 'Member',
+    toUserName: userMap.get(r.toUserId)?.name || 'Member',
+    platformName: r.platformId ? platformMap.get(r.platformId)?.name || '' : '',
+  });
+
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT id, from_user_id, to_user_id, title, year, poster_url, imdb_id, imdb_url,
+              platform_id, platform_url, message, status, created_at
+       FROM recommendations
+       WHERE to_user_id = ? OR from_user_id = ?
+       ORDER BY created_at DESC`,
+      [userId, userId]
+    );
+    const items = rows.map((r) =>
+      decorate({
+        id: Number(r.id),
+        fromUserId: Number(r.from_user_id),
+        toUserId: Number(r.to_user_id),
+        title: String(r.title),
+        year: r.year !== null ? Number(r.year) : null,
+        posterUrl: String(r.poster_url || ''),
+        imdbId: String(r.imdb_id || ''),
+        imdbUrl: String(r.imdb_url || ''),
+        platformId: r.platform_id !== null ? Number(r.platform_id) : null,
+        platformUrl: String(r.platform_url || ''),
+        message: String(r.message || ''),
+        status: r.status as 'pending' | 'added' | 'dismissed',
+        createdAt: new Date(r.created_at).toISOString(),
+      })
+    );
+    return {
+      incoming: items.filter((i) => i.toUserId === userId),
+      sent: items.filter((i) => i.fromUserId === userId),
+    };
+  }
+
+  const incoming = mem.recommendations
+    .filter((r) => r.toUserId === userId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(decorate);
+  const sent = mem.recommendations
+    .filter((r) => r.fromUserId === userId)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .map(decorate);
+  return { incoming, sent };
+}
+
+export async function createRecommendation(
+  fromUserId: number,
+  input: {
+    toUserId: number;
+    title: string;
+    year?: number | null;
+    posterUrl?: string;
+    imdbId?: string;
+    imdbUrl?: string;
+    platformId?: number | null;
+    platformUrl?: string;
+    message?: string;
+  }
+): Promise<Recommendation> {
+  await ensureDbReady();
+  let recId: number;
+  if (activeDriver === 'mysql' && pool) {
+    const [result] = await pool.execute<mysql.ResultSetHeader>(
+      `INSERT INTO recommendations (
+        from_user_id, to_user_id, title, year, poster_url, imdb_id, imdb_url,
+        platform_id, platform_url, message, status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      [
+        fromUserId,
+        input.toUserId,
+        input.title.trim(),
+        input.year ?? null,
+        (input.posterUrl || '').trim(),
+        (input.imdbId || '').trim(),
+        (input.imdbUrl || '').trim(),
+        input.platformId ?? null,
+        (input.platformUrl || '').trim(),
+        (input.message || '').trim(),
+      ]
+    );
+    recId = result.insertId;
+  } else {
+    recId = nextId('recommendations');
+    mem.recommendations.push({
+      id: recId,
+      fromUserId,
+      toUserId: input.toUserId,
+      title: input.title.trim(),
+      year: input.year ?? null,
+      posterUrl: (input.posterUrl || '').trim(),
+      imdbId: (input.imdbId || '').trim(),
+      imdbUrl: (input.imdbUrl || '').trim(),
+      platformId: input.platformId ?? null,
+      platformUrl: (input.platformUrl || '').trim(),
+      message: (input.message || '').trim(),
+      status: 'pending',
+      createdAt: nowIso(),
+    });
+  }
+  const { sent } = await getRecommendationsForUser(fromUserId);
+  return sent.find((r) => r.id === recId)!;
+}
+
+export async function updateRecommendationStatus(
+  recId: number,
+  userId: number,
+  status: 'added' | 'dismissed'
+): Promise<boolean> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [res] = await pool.execute<mysql.ResultSetHeader>(
+      'UPDATE recommendations SET status = ? WHERE id = ? AND to_user_id = ?',
+      [status, recId, userId]
+    );
+    return res.affectedRows > 0;
+  }
+  const r = mem.recommendations.find((x) => x.id === recId && x.toUserId === userId);
+  if (!r) return false;
+  r.status = status;
+  return true;
+}
+
+export async function deleteRecommendation(recId: number, userId: number, isAdmin: boolean): Promise<boolean> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [res] = isAdmin
+      ? await pool.execute<mysql.ResultSetHeader>('DELETE FROM recommendations WHERE id = ?', [recId])
+      : await pool.execute<mysql.ResultSetHeader>(
+          'DELETE FROM recommendations WHERE id = ? AND (from_user_id = ? OR to_user_id = ?)',
+          [recId, userId, userId]
+        );
+    return res.affectedRows > 0;
+  }
+  const before = mem.recommendations.length;
+  mem.recommendations = mem.recommendations.filter(
+    (r) => !(r.id === recId && (isAdmin || r.fromUserId === userId || r.toUserId === userId))
+  );
+  return mem.recommendations.length < before;
+}

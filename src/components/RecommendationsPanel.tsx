@@ -1,0 +1,348 @@
+import React, { useState } from 'react';
+import { ExternalLink, Film, Plus, Send, Trash2, X } from 'lucide-react';
+import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
+import type { MovieList, Recommendation, User } from '../types';
+import { ConfirmDialog } from './ConfirmDialog';
+
+interface RecommendationsPanelProps {
+  currentUser: User;
+  users: User[];
+  lists: MovieList[];
+  incoming: Recommendation[];
+  sent: Recommendation[];
+  onRefresh: () => Promise<void>;
+}
+
+export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
+  currentUser,
+  users,
+  lists,
+  incoming,
+  sent,
+  onRefresh,
+}) => {
+  const otherUsers = users.filter((u) => u.id !== currentUser.id);
+  const myLists = lists.filter((l) => !l.isSharedWithMe);
+  const targetLists = myLists.length > 0 ? myLists : lists;
+
+  const [targetListByRec, setTargetListByRec] = useState<Record<number, number>>({});
+  const [toUserId, setToUserId] = useState<string>(otherUsers[0] ? String(otherUsers[0].id) : '');
+  const [title, setTitle] = useState('');
+  const [year, setYear] = useState('');
+  const [message, setMessage] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [recToDelete, setRecToDelete] = useState<Recommendation | null>(null);
+
+  const handleAddToWatchlist = async (rec: Recommendation) => {
+    const chosenListId = targetListByRec[rec.id] || targetLists[0]?.id;
+    if (!chosenListId) {
+      setError('Create a movie list first before adding a recommendation.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await apiRequest(`/api/recommendations/${rec.id}/add-to-list`, {
+        method: 'POST',
+        body: JSON.stringify({ listId: chosenListId }),
+      });
+      setNotice(`Added "${rec.title}" to your shelf.`);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to add movie.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDismiss = async (recId: number) => {
+    setBusy(true);
+    try {
+      await apiRequest(`/api/recommendations/${recId}/dismiss`, { method: 'POST' });
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to dismiss.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!toUserId || !title.trim()) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await apiRequest('/api/recommendations', {
+        method: 'POST',
+        body: JSON.stringify({
+          toUserId: Number(toUserId),
+          title: title.trim(),
+          year: year ? Number(year) : null,
+          message: message.trim(),
+        }),
+      });
+      setTitle('');
+      setYear('');
+      setMessage('');
+      setNotice('Suggestion sent.');
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to send suggestion.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!recToDelete) return;
+    setBusy(true);
+    try {
+      await apiRequest(`/api/recommendations/${recToDelete.id}`, { method: 'DELETE' });
+      setRecToDelete(null);
+      await onRefresh();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Delete failed.');
+      setRecToDelete(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const pendingIncoming = incoming.filter((r) => r.status === 'pending');
+
+  return (
+    <div className="space-y-10">
+      {error && (
+        <div className="rounded-lg border border-[#b94444]/40 bg-[#9f2b2b]/15 px-4 py-3 text-sm text-[#f7b2b2]">
+          {error}
+        </div>
+      )}
+      {notice && (
+        <div className="rounded-lg border border-[#d4943a]/35 bg-[#d4943a]/10 px-4 py-3 text-sm text-[#f0c888]">
+          {notice}
+        </div>
+      )}
+
+      {/* Incoming recommendations */}
+      <section className="space-y-4">
+        <div>
+          <h2 className="font-display text-2xl sm:text-3xl tracking-wide text-[#f4efe6]">Recommended For You</h2>
+          <p className="text-sm text-[#b8ae9e]">Movies suggested by friends and family. Add any pick straight to your watchlist.</p>
+        </div>
+
+        {pendingIncoming.length === 0 ? (
+          <div className="rounded-xl border border-[#f4efe6]/10 bg-[#1a1613] p-6 text-sm text-[#a59b8b]">
+            No pending movie suggestions right now.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {pendingIncoming.map((rec) => {
+              const poster = safeExternalUrl(rec.posterUrl);
+              const imdb = safeExternalUrl(rec.imdbUrl);
+              return (
+                <div
+                  key={rec.id}
+                  className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-4 flex gap-4"
+                >
+                  <div className="w-20 shrink-0 aspect-[2/3] rounded overflow-hidden bg-[#241e19] flex items-center justify-center">
+                    {poster ? (
+                      <img
+                        src={poster}
+                        alt={rec.title}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <Film className="w-6 h-6 text-[#d4943a]/70" />
+                    )}
+                  </div>
+                  <div className="flex-1 min-w-0 flex flex-col justify-between gap-3">
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <h3 className="font-display text-xl text-[#f4efe6] leading-tight">
+                          {rec.title}
+                          {rec.year ? ` (${rec.year})` : ''}
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => void handleDismiss(rec.id)}
+                          aria-label="Dismiss recommendation"
+                          className="p-1.5 rounded text-[#8f8576] hover:text-[#f4efe6] hover:bg-[#2a231d]"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <p className="mt-1 text-xs text-[#f0c078]">
+                        Suggested by {rec.fromUserName}
+                        {rec.platformName ? ` · ${rec.platformName}` : ''}
+                      </p>
+                      {rec.message && (
+                        <p className="mt-2 text-sm text-[#d8cfc0] italic">&ldquo;{rec.message}&rdquo;</p>
+                      )}
+                      {imdb && (
+                        <a
+                          href={imdb}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="mt-1.5 inline-flex items-center gap-1 text-xs text-[#b8ae9e] hover:text-[#f0c078]"
+                        >
+                          View on IMDb
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        aria-label="Select destination watchlist"
+                        value={targetListByRec[rec.id] || targetLists[0]?.id || ''}
+                        onChange={(e) =>
+                          setTargetListByRec((prev) => ({ ...prev, [rec.id]: Number(e.target.value) }))
+                        }
+                        className="flex-1 min-w-[120px] min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-xs text-[#f4efe6]"
+                      >
+                        {targetLists.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={busy || targetLists.length === 0}
+                        onClick={() => void handleAddToWatchlist(rec)}
+                        className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        Add
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Send a suggestion */}
+      <section className="pt-4 border-t border-[#f4efe6]/10 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <form
+          onSubmit={handleSend}
+          className="lg:col-span-5 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 space-y-4"
+        >
+          <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Suggest a Movie</h3>
+          {otherUsers.length === 0 ? (
+            <p className="text-sm text-[#a59b8b]">
+              Invite or register another user account to send movie recommendations.
+            </p>
+          ) : (
+            <>
+              <div>
+                <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Send to</label>
+                <select
+                  value={toUserId}
+                  onChange={(e) => setToUserId(e.target.value)}
+                  className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
+                >
+                  {otherUsers.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div className="col-span-2">
+                  <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Movie Title *</label>
+                  <input
+                    type="text"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="Movie title"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Year</label>
+                  <input
+                    type="number"
+                    min={1888}
+                    max={2035}
+                    value={year}
+                    onChange={(e) => setYear(e.target.value)}
+                    placeholder="2024"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Message</label>
+                <textarea
+                  rows={2}
+                  value={message}
+                  onChange={(e) => setMessage(e.target.value)}
+                  placeholder="Why they might enjoy it…"
+                  className="w-full rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 py-2 text-sm text-[#f4efe6] resize-none"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full min-h-[44px] rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-2"
+              >
+                <Send className="w-4 h-4" />
+                Send Recommendation
+              </button>
+            </>
+          )}
+        </form>
+
+        <div className="lg:col-span-7 space-y-3">
+          <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Sent Suggestions</h3>
+          {sent.length === 0 ? (
+            <p className="text-sm text-[#a59b8b]">You haven&apos;t sent any movie suggestions yet.</p>
+          ) : (
+            <div className="divide-y divide-[#f4efe6]/8 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
+              {sent.map((rec) => (
+                <div key={rec.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-[#f4efe6] truncate">
+                      {rec.title}
+                      {rec.year ? ` (${rec.year})` : ''}
+                    </div>
+                    <div className="text-xs text-[#a59b8b]">
+                      To {rec.toUserName} · {rec.status}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRecToDelete(rec)}
+                    aria-label="Delete suggestion"
+                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#a59b8b] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      <ConfirmDialog
+        open={Boolean(recToDelete)}
+        title="Delete Recommendation"
+        description={`Remove your recommendation of "${recToDelete?.title}"?`}
+        busy={busy}
+        onConfirm={() => void handleConfirmDelete()}
+        onCancel={() => setRecToDelete(null)}
+      />
+    </div>
+  );
+};

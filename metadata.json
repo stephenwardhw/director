@@ -1,0 +1,6 @@
+{
+  "name": "Director",
+  "description": "Personal and shared movie watching database styled like classic video rental shelves, with offline PWA support, MySQL persistence, barcode scanning, IMDb lookup, reviews, and recommendations.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

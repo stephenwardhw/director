@@ -1,0 +1,822 @@
+import express from 'express';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createServer as createViteServer } from 'vite';
+import {
+  generateResetToken,
+  hashPassword,
+  hashToken,
+  requireAdmin,
+  requireAuth,
+  signAuthToken,
+  verifyPassword,
+  type AuthenticatedRequest,
+} from './server/auth.ts';
+import { config, getBuildVersion } from './server/config.ts';
+import {
+  canUserSeeList,
+  consumePasswordReset,
+  countUsers,
+  createGroup,
+  createList,
+  createMovie,
+  createPasswordReset,
+  createPlatform,
+  createRecommendation,
+  createUser,
+  deleteGroup,
+  deleteList,
+  deleteMovie,
+  deletePlatform,
+  deleteRecommendation,
+  deleteReview,
+  deleteUser,
+  ensureDbReady,
+  getAllPlatforms,
+  getAllUsers,
+  getMovieByIdForUser,
+  getMovieReviews,
+  getRecommendationsForUser,
+  getStorageStatus,
+  getUserByEmail,
+  getUserById,
+  getUserGroups,
+  getVisibleLists,
+  getVisibleMovies,
+  updateGroup,
+  updateList,
+  updateMovie,
+  updatePlatform,
+  updateRecommendationStatus,
+  updateUserPassword,
+  updateUserRole,
+  upsertReview,
+} from './server/db.ts';
+import {
+  isSafeHttpUrl,
+  lookupBarcode,
+  parseStreamingShareLink,
+  searchImdbByTitle,
+} from './server/lookups.ts';
+import { isSmtpConfigured, sendPasswordResetEmail } from './server/mail.ts';
+import type { ShareScope } from './server/types.ts';
+import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const app = express();
+
+if (config.trustProxy) {
+  app.set('trust proxy', 1);
+}
+
+app.use(express.json({ limit: '1mb' }));
+
+function sanitizeUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/')) {
+    return trimmed.startsWith('//') ? '' : trimmed;
+  }
+  return isSafeHttpUrl(trimmed) ? trimmed : '';
+}
+
+function parseOptionalInt(raw: unknown): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number.parseInt(String(raw), 10);
+  return Number.isFinite(num) ? num : null;
+}
+
+const authRequired = requireAuth(async (id) => {
+  const u = await getUserById(id);
+  if (!u) return null;
+  return { id: u.id, email: u.email, name: u.name, role: u.role };
+});
+
+// ---------- SYSTEM / BOOTSTRAP ----------
+app.get('/api/health', async (_req, res) => {
+  await ensureDbReady();
+  const storage = getStorageStatus();
+  res.json({
+    ok: true,
+    name: 'Director',
+    version: getBuildVersion(),
+    storage: storage.driver,
+  });
+});
+
+app.get('/api/bootstrap', async (req, res) => {
+  await ensureDbReady();
+  const userCount = await countUsers();
+  const clientIp = getClientIp(req);
+  const storage = getStorageStatus();
+  res.json({
+    version: getBuildVersion(),
+    needsSetup: userCount === 0,
+    requiresSetupKey: Boolean(config.adminSetupKey),
+    smtpConfigured: isSmtpConfigured(),
+    adminVpnEnforced: config.adminVpnEnforce,
+    adminVpnAllowed: isIpAllowedForAdmin(clientIp),
+    storageDriver: storage.driver,
+    mysqlConfigured: storage.mysqlConfigured,
+  });
+});
+
+// ---------- AUTH ----------
+app.post('/api/auth/setup', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const userCount = await countUsers();
+    if (userCount > 0) {
+      res.status(409).json({ error: 'Initial administrator account has already been created.' });
+      return;
+    }
+
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const setupKey = typeof req.body?.setupKey === 'string' ? req.body.setupKey.trim() : '';
+
+    if (config.adminSetupKey && setupKey !== config.adminSetupKey) {
+      res.status(403).json({ error: 'Invalid administrator setup key.' });
+      return;
+    }
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter a display name.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    const user = await createUser(email, name, hashPassword(password), 'admin', true);
+    const token = signAuthToken(user);
+    res.status(201).json({ user, token });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'An account with that email already exists.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to complete initial setup.' });
+  }
+});
+
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter your name.' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    const userCount = await countUsers();
+    const role = userCount === 0 ? 'admin' : 'user';
+    const user = await createUser(email, name, hashPassword(password), role, userCount === 0);
+    // Give every new regular user a default private watchlist
+    if (userCount > 0) {
+      await createList(user.id, 'My Watchlist', 'Movies I want to watch next.', 'private');
+    }
+    const token = signAuthToken(user);
+    res.status(201).json({ user, token });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'An account with that email already exists.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to create account.' });
+  }
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    await ensureDbReady();
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!email || !password) {
+      res.status(400).json({ error: 'Email and password are required.' });
+      return;
+    }
+
+    const user = await getUserByEmail(email);
+    if (!user || !verifyPassword(password, user.passwordHash)) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const publicUser = {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      createdAt: user.createdAt,
+    };
+    const token = signAuthToken(publicUser);
+    res.json({ user: publicUser, token });
+  } catch {
+    res.status(500).json({ error: 'Unable to sign in.' });
+  }
+});
+
+app.get('/api/auth/me', authRequired, async (req: AuthenticatedRequest, res) => {
+  res.json({ user: req.user });
+});
+
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const user = await getUserByEmail(email);
+    if (user) {
+      const { raw, hash } = generateResetToken();
+      await createPasswordReset(user.id, hash, Date.now() + 1000 * 60 * 30);
+      const baseUrl = config.appUrl || `${req.protocol}://${req.get('host')}`;
+      const resetUrl = `${baseUrl}/?resetToken=${encodeURIComponent(raw)}`;
+      try {
+        await sendPasswordResetEmail(user.email, user.name, resetUrl);
+      } catch (mailErr) {
+        console.warn('[Director] Password reset email failed:', mailErr instanceof Error ? mailErr.message : mailErr);
+      }
+    }
+
+    res.json({
+      message: isSmtpConfigured()
+        ? 'If an account matches that email, a password reset link has been sent.'
+        : 'Password reset recorded. Configure SMTP_HOST in .env to deliver reset emails automatically.',
+      smtpConfigured: isSmtpConfigured(),
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to process password recovery request.' });
+  }
+});
+
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!token || password.length < 6) {
+      res.status(400).json({ error: 'A valid reset token and password (6+ characters) are required.' });
+      return;
+    }
+    const userId = await consumePasswordReset(hashToken(token));
+    if (!userId) {
+      res.status(400).json({ error: 'This password reset link is invalid or has expired.' });
+      return;
+    }
+    await updateUserPassword(userId, hashPassword(password));
+    res.json({ message: 'Password updated. You can now sign in with your new password.' });
+  } catch {
+    res.status(500).json({ error: 'Unable to reset password.' });
+  }
+});
+
+// ---------- PLATFORMS & DIRECTORY ----------
+app.get('/api/platforms', authRequired, async (_req, res) => {
+  const platforms = await getAllPlatforms();
+  res.json({ platforms });
+});
+
+app.get('/api/users', authRequired, async (_req, res) => {
+  const users = await getAllUsers();
+  res.json({ users });
+});
+
+// ---------- GROUPS ----------
+app.get('/api/groups', authRequired, async (req: AuthenticatedRequest, res) => {
+  const groups = await getUserGroups(req.user!.id);
+  res.json({ groups });
+});
+
+app.post('/api/groups', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const memberIds = Array.isArray(req.body?.memberIds)
+      ? req.body.memberIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0)
+      : [];
+    if (!name) {
+      res.status(400).json({ error: 'Group name is required.' });
+      return;
+    }
+    const group = await createGroup(req.user!.id, name, memberIds);
+    res.status(201).json({ group });
+  } catch {
+    res.status(500).json({ error: 'Unable to create group.' });
+  }
+});
+
+app.put('/api/groups/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const memberIds = Array.isArray(req.body?.memberIds)
+      ? req.body.memberIds.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0)
+      : [];
+    if (!id || !name) {
+      res.status(400).json({ error: 'Valid group ID and name are required.' });
+      return;
+    }
+    const ok = await updateGroup(id, req.user!.id, name, memberIds);
+    if (!ok) {
+      res.status(403).json({ error: 'Only the group owner can edit this group.' });
+      return;
+    }
+    const groups = await getUserGroups(req.user!.id);
+    res.json({ group: groups.find((g) => g.id === id) });
+  } catch {
+    res.status(500).json({ error: 'Unable to update group.' });
+  }
+});
+
+app.delete('/api/groups/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const ok = await deleteGroup(id, req.user!.id);
+  if (!ok) {
+    res.status(403).json({ error: 'Only the group owner can delete this group.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+// ---------- MOVIE LISTS ----------
+app.get('/api/lists', authRequired, async (req: AuthenticatedRequest, res) => {
+  const lists = await getVisibleLists(req.user!.id);
+  res.json({ lists });
+});
+
+app.post('/api/lists', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const rawScope = req.body?.shareScope;
+    const shareScope: ShareScope =
+      rawScope === 'all' || rawScope === 'custom' ? rawScope : 'private';
+    const rawShares = Array.isArray(req.body?.shares) ? req.body.shares : [];
+    const shares = rawShares
+      .filter(
+        (s: { targetType?: unknown; targetId?: unknown }) =>
+          (s?.targetType === 'user' || s?.targetType === 'group') && Number.isInteger(Number(s?.targetId))
+      )
+      .map((s: { targetType: 'user' | 'group'; targetId: number }) => ({
+        targetType: s.targetType,
+        targetId: Number(s.targetId),
+      }));
+
+    if (!name) {
+      res.status(400).json({ error: 'List name is required.' });
+      return;
+    }
+
+    const list = await createList(req.user!.id, name, description, shareScope, shares);
+    res.status(201).json({ list });
+  } catch {
+    res.status(500).json({ error: 'Unable to create movie list.' });
+  }
+});
+
+app.put('/api/lists/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const rawScope = req.body?.shareScope;
+    const shareScope: ShareScope =
+      rawScope === 'all' || rawScope === 'custom' ? rawScope : 'private';
+    const rawShares = Array.isArray(req.body?.shares) ? req.body.shares : [];
+    const shares = rawShares
+      .filter(
+        (s: { targetType?: unknown; targetId?: unknown }) =>
+          (s?.targetType === 'user' || s?.targetType === 'group') && Number.isInteger(Number(s?.targetId))
+      )
+      .map((s: { targetType: 'user' | 'group'; targetId: number }) => ({
+        targetType: s.targetType,
+        targetId: Number(s.targetId),
+      }));
+
+    if (!id || !name) {
+      res.status(400).json({ error: 'Valid list ID and name are required.' });
+      return;
+    }
+    const ok = await updateList(id, req.user!.id, name, description, shareScope, shares);
+    if (!ok) {
+      res.status(403).json({ error: 'Only the list owner can update sharing and details.' });
+      return;
+    }
+    const lists = await getVisibleLists(req.user!.id);
+    res.json({ list: lists.find((l) => l.id === id) });
+  } catch {
+    res.status(500).json({ error: 'Unable to update movie list.' });
+  }
+});
+
+app.delete('/api/lists/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const ok = await deleteList(id, req.user!.id, req.user!.role === 'admin');
+  if (!ok) {
+    res.status(403).json({ error: 'Unable to delete this list.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+// ---------- MOVIES ----------
+app.get('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => {
+  const listId = req.query.listId ? Number(req.query.listId) : undefined;
+  const movies = await getVisibleMovies(req.user!.id, listId && Number.isInteger(listId) ? listId : undefined);
+  res.json({ movies });
+});
+
+app.post('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const listId = Number(req.body?.listId);
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (!listId || !title) {
+      res.status(400).json({ error: 'Movie title and target shelf are required.' });
+      return;
+    }
+    if (!(await canUserSeeList(req.user!.id, listId))) {
+      res.status(403).json({ error: 'You do not have access to that movie list.' });
+      return;
+    }
+
+    const movie = await createMovie(req.user!.id, {
+      listId,
+      title,
+      year: parseOptionalInt(req.body?.year),
+      director: typeof req.body?.director === 'string' ? req.body.director : '',
+      genre: typeof req.body?.genre === 'string' ? req.body.genre : '',
+      runtimeMinutes: parseOptionalInt(req.body?.runtimeMinutes),
+      synopsis: typeof req.body?.synopsis === 'string' ? req.body.synopsis : '',
+      posterUrl: sanitizeUrl(req.body?.posterUrl),
+      imdbId: typeof req.body?.imdbId === 'string' ? req.body.imdbId.trim() : '',
+      imdbUrl: sanitizeUrl(req.body?.imdbUrl),
+      platformId: parseOptionalInt(req.body?.platformId),
+      platformUrl: sanitizeUrl(req.body?.platformUrl),
+      physicalLocation: typeof req.body?.physicalLocation === 'string' ? req.body.physicalLocation : '',
+      barcode: typeof req.body?.barcode === 'string' ? req.body.barcode : '',
+      watched: Boolean(req.body?.watched),
+    });
+    res.status(201).json({ movie });
+  } catch {
+    res.status(500).json({ error: 'Unable to save movie.' });
+  }
+});
+
+app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Invalid movie ID.' });
+      return;
+    }
+    const patch: Record<string, unknown> = {};
+    if (req.body?.listId !== undefined) patch.listId = Number(req.body.listId);
+    if (typeof req.body?.title === 'string') patch.title = req.body.title;
+    if (req.body?.year !== undefined) patch.year = parseOptionalInt(req.body.year);
+    if (typeof req.body?.director === 'string') patch.director = req.body.director;
+    if (typeof req.body?.genre === 'string') patch.genre = req.body.genre;
+    if (req.body?.runtimeMinutes !== undefined) patch.runtimeMinutes = parseOptionalInt(req.body.runtimeMinutes);
+    if (typeof req.body?.synopsis === 'string') patch.synopsis = req.body.synopsis;
+    if (req.body?.posterUrl !== undefined) patch.posterUrl = sanitizeUrl(req.body.posterUrl);
+    if (typeof req.body?.imdbId === 'string') patch.imdbId = req.body.imdbId;
+    if (req.body?.imdbUrl !== undefined) patch.imdbUrl = sanitizeUrl(req.body.imdbUrl);
+    if (req.body?.platformId !== undefined) patch.platformId = parseOptionalInt(req.body.platformId);
+    if (req.body?.platformUrl !== undefined) patch.platformUrl = sanitizeUrl(req.body.platformUrl);
+    if (typeof req.body?.physicalLocation === 'string') patch.physicalLocation = req.body.physicalLocation;
+    if (typeof req.body?.barcode === 'string') patch.barcode = req.body.barcode;
+    if (req.body?.watched !== undefined) patch.watched = Boolean(req.body.watched);
+
+    const movie = await updateMovie(req.user!.id, id, patch);
+    if (!movie) {
+      res.status(404).json({ error: 'Movie not found or access denied.' });
+      return;
+    }
+    res.json({ movie });
+  } catch {
+    res.status(500).json({ error: 'Unable to update movie.' });
+  }
+});
+
+app.delete('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const ok = await deleteMovie(id, req.user!.id, req.user!.role === 'admin');
+  if (!ok) {
+    res.status(403).json({ error: 'Unable to delete this movie.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+// ---------- REVIEWS ----------
+app.get('/api/movies/:id/reviews', authRequired, async (req: AuthenticatedRequest, res) => {
+  const movieId = Number(req.params.id);
+  const movie = await getMovieByIdForUser(req.user!.id, movieId);
+  if (!movie) {
+    res.status(404).json({ error: 'Movie not found or access denied.' });
+    return;
+  }
+  const reviews = await getMovieReviews(movieId);
+  res.json({ reviews, avgRating: movie.avgRating, reviewCount: movie.reviewCount });
+});
+
+app.post('/api/movies/:id/reviews', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const movieId = Number(req.params.id);
+    const movie = await getMovieByIdForUser(req.user!.id, movieId);
+    if (!movie) {
+      res.status(404).json({ error: 'Movie not found or access denied.' });
+      return;
+    }
+    const rating = Number(req.body?.rating);
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment : '';
+    if (!Number.isFinite(rating) || rating < 1 || rating > 5) {
+      res.status(400).json({ error: 'Rating must be between 1 and 5 stars.' });
+      return;
+    }
+    const review = await upsertReview(movieId, req.user!.id, req.user!.name, rating, comment);
+    const updatedMovie = await getMovieByIdForUser(req.user!.id, movieId);
+    const reviews = await getMovieReviews(movieId);
+    res.status(201).json({
+      review,
+      reviews,
+      avgRating: updatedMovie?.avgRating ?? null,
+      reviewCount: updatedMovie?.reviewCount ?? reviews.length,
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to save review.' });
+  }
+});
+
+app.delete('/api/reviews/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  const reviewId = Number(req.params.id);
+  const ok = await deleteReview(reviewId, req.user!.id, req.user!.role === 'admin');
+  if (!ok) {
+    res.status(403).json({ error: 'Unable to delete this review.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+// ---------- RECOMMENDATIONS ----------
+app.get('/api/recommendations', authRequired, async (req: AuthenticatedRequest, res) => {
+  const data = await getRecommendationsForUser(req.user!.id);
+  res.json(data);
+});
+
+app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const toUserId = Number(req.body?.toUserId);
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    if (!toUserId || !title) {
+      res.status(400).json({ error: 'Recipient and movie title are required.' });
+      return;
+    }
+    const targetUser = await getUserById(toUserId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'Recipient account not found.' });
+      return;
+    }
+    const recommendation = await createRecommendation(req.user!.id, {
+      toUserId,
+      title,
+      year: parseOptionalInt(req.body?.year),
+      posterUrl: sanitizeUrl(req.body?.posterUrl),
+      imdbId: typeof req.body?.imdbId === 'string' ? req.body.imdbId.trim() : '',
+      imdbUrl: sanitizeUrl(req.body?.imdbUrl),
+      platformId: parseOptionalInt(req.body?.platformId),
+      platformUrl: sanitizeUrl(req.body?.platformUrl),
+      message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 500) : '',
+    });
+    res.status(201).json({ recommendation });
+  } catch {
+    res.status(500).json({ error: 'Unable to send recommendation.' });
+  }
+});
+
+app.post('/api/recommendations/:id/add-to-list', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const recId = Number(req.params.id);
+    const listId = Number(req.body?.listId);
+    const { incoming } = await getRecommendationsForUser(req.user!.id);
+    const rec = incoming.find((r) => r.id === recId);
+    if (!rec) {
+      res.status(404).json({ error: 'Recommendation not found.' });
+      return;
+    }
+    if (!listId || !(await canUserSeeList(req.user!.id, listId))) {
+      res.status(403).json({ error: 'Please select one of your available movie lists.' });
+      return;
+    }
+    const movie = await createMovie(req.user!.id, {
+      listId,
+      title: rec.title,
+      year: rec.year,
+      posterUrl: rec.posterUrl,
+      imdbId: rec.imdbId,
+      imdbUrl: rec.imdbUrl,
+      platformId: rec.platformId,
+      platformUrl: rec.platformUrl,
+      synopsis: rec.message ? `Recommended by ${rec.fromUserName}: "${rec.message}"` : '',
+      watched: false,
+    });
+    await updateRecommendationStatus(recId, req.user!.id, 'added');
+    res.status(201).json({ movie });
+  } catch {
+    res.status(500).json({ error: 'Unable to add recommended movie.' });
+  }
+});
+
+app.post('/api/recommendations/:id/dismiss', authRequired, async (req: AuthenticatedRequest, res) => {
+  const recId = Number(req.params.id);
+  const ok = await updateRecommendationStatus(recId, req.user!.id, 'dismissed');
+  if (!ok) {
+    res.status(404).json({ error: 'Recommendation not found.' });
+    return;
+  }
+  res.json({ dismissed: true });
+});
+
+app.delete('/api/recommendations/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  const recId = Number(req.params.id);
+  const ok = await deleteRecommendation(recId, req.user!.id, req.user!.role === 'admin');
+  if (!ok) {
+    res.status(403).json({ error: 'Unable to delete recommendation.' });
+    return;
+  }
+  res.json({ deleted: true });
+});
+
+// ---------- LOOKUPS: IMDB, BARCODE, STREAMING SHARE LINK ----------
+app.get('/api/lookup/imdb', authRequired, async (req, res) => {
+  const query = typeof req.query.q === 'string' ? req.query.q : '';
+  const matches = await searchImdbByTitle(query);
+  res.json({ matches });
+});
+
+app.get('/api/lookup/barcode', authRequired, async (req, res) => {
+  const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const result = await lookupBarcode(code);
+  res.json(result);
+});
+
+app.post('/api/lookup/share-link', authRequired, async (req, res) => {
+  try {
+    const url = typeof req.body?.url === 'string' ? req.body.url : '';
+    const platforms = await getAllPlatforms();
+    const parsed = await parseStreamingShareLink(url, platforms);
+    res.json(parsed);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Unable to read that share link.',
+    });
+  }
+});
+
+// ---------- ADMIN ROUTES (VPN / LAN GUARDED + ADMIN ROLE REQUIRED) ----------
+app.use('/api/admin', vpnGuardForAdmin, authRequired, requireAdmin);
+
+app.get('/api/admin/overview', async (req, res) => {
+  const [users, platforms] = await Promise.all([getAllUsers(), getAllPlatforms()]);
+  const storage = getStorageStatus();
+  res.json({
+    version: getBuildVersion(),
+    storageDriver: storage.driver,
+    mysqlConfigured: storage.mysqlConfigured,
+    smtpConfigured: isSmtpConfigured(),
+    adminVpnEnforced: config.adminVpnEnforce,
+    clientIp: getClientIp(req),
+    allowedCidrs: config.adminAllowedCidrs,
+    userCount: users.length,
+    platformCount: platforms.length,
+    users,
+    platforms,
+  });
+});
+
+app.post('/api/admin/platforms', async (req, res) => {
+  try {
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const type =
+      req.body?.type === 'physical' || req.body?.type === 'digital' ? req.body.type : 'streaming';
+    const baseUrl = sanitizeUrl(req.body?.baseUrl);
+    if (!name) {
+      res.status(400).json({ error: 'Platform name is required.' });
+      return;
+    }
+    const platform = await createPlatform(name, type, baseUrl);
+    res.status(201).json({ platform });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'That platform already exists.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to add platform.' });
+  }
+});
+
+app.put('/api/admin/platforms/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+  const type =
+    req.body?.type === 'physical' || req.body?.type === 'digital' ? req.body.type : 'streaming';
+  const baseUrl = sanitizeUrl(req.body?.baseUrl);
+  if (!id || !name) {
+    res.status(400).json({ error: 'Valid platform ID and name are required.' });
+    return;
+  }
+  await updatePlatform(id, name, type, baseUrl);
+  const platforms = await getAllPlatforms();
+  res.json({ platform: platforms.find((p) => p.id === id) });
+});
+
+app.delete('/api/admin/platforms/:id', async (req, res) => {
+  const id = Number(req.params.id);
+  await deletePlatform(id);
+  res.json({ deleted: true });
+});
+
+app.put('/api/admin/users/:id/role', async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const role = req.body?.role === 'admin' ? 'admin' : 'user';
+  if (id === req.user!.id && role !== 'admin') {
+    res.status(400).json({ error: 'You cannot remove your own administrator role.' });
+    return;
+  }
+  await updateUserRole(id, role);
+  const users = await getAllUsers();
+  res.json({ users });
+});
+
+app.delete('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (id === req.user!.id) {
+    res.status(400).json({ error: 'You cannot delete your own account while signed in.' });
+    return;
+  }
+  await deleteUser(id);
+  res.json({ deleted: true });
+});
+
+// Direct /admin path VPN guard
+app.use('/admin', vpnGuardForAdmin);
+
+async function startServer() {
+  await ensureDbReady();
+  const isProd = config.nodeEnv === 'production';
+
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const candidateDist = [
+      path.resolve(process.cwd(), 'dist'),
+      path.resolve(__dirname, '../dist'),
+      path.resolve(__dirname, 'dist'),
+    ];
+    const distDir = candidateDist.find((p) => fs.existsSync(path.join(p, 'index.html'))) || candidateDist[0];
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        res.sendFile(indexFile);
+      } else {
+        res.status(404).send('Build output not found. Run npm run build first.');
+      }
+    });
+  }
+
+  app.listen(config.port, '0.0.0.0', () => {
+    console.log(`[Director] v${getBuildVersion()} running on http://0.0.0.0:${config.port} (${isProd ? 'production' : 'development'})`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('[Director] Failed to start server:', err);
+  process.exit(1);
+});
