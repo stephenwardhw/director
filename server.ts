@@ -72,6 +72,7 @@ import {
 } from './server/mail.ts';
 import type { ShareScope } from './server/types.ts';
 import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
+import { logger, sanitizeLogPath } from './server/logger.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -81,6 +82,39 @@ if (config.trustProxy) {
 }
 
 app.use(express.json({ limit: '1mb' }));
+
+// Request and error logging for PM2 out/error logs (never logs tokens, passwords, or query strings)
+app.use('/api', (req: AuthenticatedRequest, res, next) => {
+  const startedAt = Date.now();
+  const safePath = sanitizeLogPath(req.originalUrl || req.url);
+  res.on('finish', () => {
+    const durationMs = Date.now() - startedAt;
+    const isMutating =
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+    const meta: Record<string, unknown> = {
+      method: req.method,
+      path: safePath,
+      status: res.statusCode,
+      durationMs,
+      ip: getClientIp(req),
+    };
+    if (req.user) {
+      meta.userId = req.user.id;
+      meta.role = req.user.role;
+    }
+    if (res.statusCode >= 500) {
+      logger.error('API request failed', undefined, meta);
+    } else if (res.statusCode >= 400) {
+      logger.warn('API request rejected', meta);
+    } else if (isMutating) {
+      logger.info('API action completed', meta);
+    }
+  });
+  next();
+});
 
 function sanitizeUrl(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -508,12 +542,19 @@ app.put('/api/groups/:id', authRequired, async (req: AuthenticatedRequest, res) 
 
 app.delete('/api/groups/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  const ok = await deleteGroup(id, req.user!.id);
-  if (!ok) {
-    res.status(403).json({ error: 'Only the group owner can delete this group.' });
-    return;
+  try {
+    const ok = await deleteGroup(id, req.user!.id);
+    if (!ok) {
+      logger.warn('Group delete denied', { groupId: id, userId: req.user!.id });
+      res.status(403).json({ error: 'Only the group owner can delete this group.' });
+      return;
+    }
+    logger.info('Group deleted', { groupId: id, userId: req.user!.id });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete group', err, { groupId: id, userId: req.user!.id });
+    res.status(500).json({ error: 'Unable to delete this group.' });
   }
-  res.json({ deleted: true });
 });
 
 // ---------- MOVIE LISTS ----------
@@ -589,12 +630,23 @@ app.put('/api/lists/:id', authRequired, async (req: AuthenticatedRequest, res) =
 
 app.delete('/api/lists/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  const ok = await deleteList(id, req.user!.id, req.user!.role === 'admin');
-  if (!ok) {
-    res.status(403).json({ error: 'Unable to delete this list.' });
-    return;
+  try {
+    const ok = await deleteList(id, req.user!.id, req.user!.role === 'admin');
+    if (!ok) {
+      logger.warn('List delete denied', {
+        listId: id,
+        userId: req.user!.id,
+        isAdmin: req.user!.role === 'admin',
+      });
+      res.status(403).json({ error: 'Unable to delete this list.' });
+      return;
+    }
+    logger.info('List deleted', { listId: id, userId: req.user!.id });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete list', err, { listId: id, userId: req.user!.id });
+    res.status(500).json({ error: 'Unable to delete this list.' });
   }
-  res.json({ deleted: true });
 });
 
 // ---------- MOVIES ----------
@@ -635,7 +687,8 @@ app.post('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => 
       watched: Boolean(req.body?.watched),
     });
     res.status(201).json({ movie });
-  } catch {
+  } catch (err) {
+    logger.error('Failed to save movie', err, { userId: req.user?.id });
     res.status(500).json({ error: 'Unable to save movie.' });
   }
 });
@@ -670,19 +723,34 @@ app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) 
       return;
     }
     res.json({ movie });
-  } catch {
+  } catch (err) {
+    logger.error('Failed to update movie', err, { movieId: Number(req.params.id), userId: req.user?.id });
     res.status(500).json({ error: 'Unable to update movie.' });
   }
 });
 
 app.delete('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
-  const id = Number(req.params.id);
-  const ok = await deleteMovie(id, req.user!.id, req.user!.role === 'admin');
-  if (!ok) {
-    res.status(403).json({ error: 'Unable to delete this movie.' });
+  const movieId = Number(req.params.id);
+  const userId = req.user!.id;
+  const isAdmin = req.user!.role === 'admin';
+  if (!Number.isInteger(movieId) || movieId <= 0) {
+    logger.warn('Movie delete rejected due to invalid ID', { rawId: req.params.id, userId });
+    res.status(400).json({ error: 'Invalid movie ID.' });
     return;
   }
-  res.json({ deleted: true });
+  try {
+    const ok = await deleteMovie(userId, movieId, isAdmin);
+    if (!ok) {
+      logger.warn('Movie delete denied or not found', { movieId, userId, isAdmin });
+      res.status(403).json({ error: 'Unable to delete this movie.' });
+      return;
+    }
+    logger.info('Movie deleted', { movieId, userId, isAdmin });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete movie', err, { movieId, userId, isAdmin });
+    res.status(500).json({ error: 'Unable to delete this movie.' });
+  }
 });
 
 // ---------- REVIEWS ----------
@@ -720,19 +788,27 @@ app.post('/api/movies/:id/reviews', authRequired, async (req: AuthenticatedReque
       avgRating: updatedMovie?.avgRating ?? null,
       reviewCount: updatedMovie?.reviewCount ?? reviews.length,
     });
-  } catch {
+  } catch (err) {
+    logger.error('Failed to save review', err, { movieId: Number(req.params.id), userId: req.user?.id });
     res.status(500).json({ error: 'Unable to save review.' });
   }
 });
 
 app.delete('/api/reviews/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   const reviewId = Number(req.params.id);
-  const ok = await deleteReview(reviewId, req.user!.id, req.user!.role === 'admin');
-  if (!ok) {
-    res.status(403).json({ error: 'Unable to delete this review.' });
-    return;
+  try {
+    const ok = await deleteReview(reviewId, req.user!.id, req.user!.role === 'admin');
+    if (!ok) {
+      logger.warn('Review delete denied', { reviewId, userId: req.user!.id });
+      res.status(403).json({ error: 'Unable to delete this review.' });
+      return;
+    }
+    logger.info('Review deleted', { reviewId, userId: req.user!.id });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete review', err, { reviewId, userId: req.user!.id });
+    res.status(500).json({ error: 'Unable to delete this review.' });
   }
-  res.json({ deleted: true });
 });
 
 // ---------- RECOMMENDATIONS ----------
@@ -816,12 +892,19 @@ app.post('/api/recommendations/:id/dismiss', authRequired, async (req: Authentic
 
 app.delete('/api/recommendations/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   const recId = Number(req.params.id);
-  const ok = await deleteRecommendation(recId, req.user!.id, req.user!.role === 'admin');
-  if (!ok) {
-    res.status(403).json({ error: 'Unable to delete recommendation.' });
-    return;
+  try {
+    const ok = await deleteRecommendation(recId, req.user!.id, req.user!.role === 'admin');
+    if (!ok) {
+      logger.warn('Recommendation delete denied', { recId, userId: req.user!.id });
+      res.status(403).json({ error: 'Unable to delete recommendation.' });
+      return;
+    }
+    logger.info('Recommendation deleted', { recId, userId: req.user!.id });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete recommendation', err, { recId, userId: req.user!.id });
+    res.status(500).json({ error: 'Unable to delete recommendation.' });
   }
-  res.json({ deleted: true });
 });
 
 // ---------- LOOKUPS: IMDB, BARCODE, STREAMING SHARE LINK ----------
@@ -909,10 +992,16 @@ app.put('/api/admin/platforms/:id', async (req, res) => {
   res.json({ platform: platforms.find((p) => p.id === id) });
 });
 
-app.delete('/api/admin/platforms/:id', async (req, res) => {
+app.delete('/api/admin/platforms/:id', async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  await deletePlatform(id);
-  res.json({ deleted: true });
+  try {
+    await deletePlatform(id);
+    logger.info('Platform deleted', { platformId: id, adminId: req.user?.id });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete platform', err, { platformId: id, adminId: req.user?.id });
+    res.status(500).json({ error: 'Unable to delete platform.' });
+  }
 });
 
 app.post('/api/admin/users', async (req, res) => {
@@ -1091,8 +1180,14 @@ app.delete('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
     res.status(400).json({ error: 'You cannot delete your own account while signed in.' });
     return;
   }
-  await deleteUser(id);
-  res.json({ deleted: true });
+  try {
+    await deleteUser(id);
+    logger.info('User account deleted', { deletedUserId: id, adminId: req.user!.id });
+    res.json({ deleted: true });
+  } catch (err) {
+    logger.error('Failed to delete user account', err, { targetUserId: id, adminId: req.user!.id });
+    res.status(500).json({ error: 'Unable to delete user account.' });
+  }
 });
 
 // Direct /admin path VPN guard
@@ -1175,21 +1270,40 @@ export class ErrorOverlay extends HTMLElement {}
 
   httpServer.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(
-        `[Director] Port ${config.port} is already in use on 0.0.0.0. Stop the process using that port or set a different PORT in .env (and restart PM2 with --update-env).`
+      logger.error(
+        `Port ${config.port} is already in use on 0.0.0.0. Stop the process using that port or set a different PORT in .env (and restart PM2 with --update-env).`,
+        err
       );
     } else {
-      console.error('[Director] Server error:', err.message);
+      logger.error('Server error', err);
     }
     process.exit(1);
   });
 
   httpServer.listen(config.port, '0.0.0.0', () => {
-    console.log(`[Director] v${getBuildVersion()} running on http://0.0.0.0:${config.port} (${isProd ? 'production' : 'development'})`);
+    const storage = getStorageStatus();
+    logger.info('Server started', {
+      version: getBuildVersion(),
+      host: '0.0.0.0',
+      port: config.port,
+      env: isProd ? 'production' : 'development',
+      storage: storage.driver,
+      smtpConfigured: isSmtpConfigured(),
+      adminVpnEnforced: config.adminVpnEnforce,
+    });
   });
 }
 
+process.on('unhandledRejection', (reason) => {
+  logger.error('Unhandled promise rejection', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  logger.error('Uncaught exception', err);
+  process.exit(1);
+});
+
 startServer().catch((err) => {
-  console.error('[Director] Failed to start server:', err);
+  logger.error('Failed to start server', err);
   process.exit(1);
 });
