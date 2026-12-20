@@ -5,11 +5,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
+  clearSessionCookie,
   generateResetToken,
   hashPassword,
   hashToken,
   requireAdmin,
   requireAuth,
+  setSessionCookie,
   signAuthToken,
   verifyPassword,
   type AuthenticatedRequest,
@@ -197,6 +199,7 @@ app.post('/api/auth/setup', async (req, res) => {
 
     const user = await createUser(email, name, hashPassword(password), 'admin', true, true);
     const token = signAuthToken(user);
+    setSessionCookie(req, res, token);
     res.status(201).json({ user, token });
   } catch (err) {
     const code = (err as { code?: string })?.code;
@@ -235,6 +238,7 @@ app.post('/api/auth/register', async (req, res) => {
 
     if (isFirstUser) {
       const token = signAuthToken(user);
+      setSessionCookie(req, res, token);
       res.status(201).json({ user, token, requiresVerification: false });
       return;
     }
@@ -261,6 +265,7 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     const token = signAuthToken(user);
+    setSessionCookie(req, res, token);
     res.status(201).json({
       user,
       token,
@@ -313,14 +318,38 @@ app.post('/api/auth/login', async (req, res) => {
       createdAt: user.createdAt,
     };
     const token = signAuthToken(publicUser);
+    setSessionCookie(req, res, token);
     res.json({ user: publicUser, token });
   } catch {
     res.status(500).json({ error: 'Unable to sign in.' });
   }
 });
 
+app.post('/api/auth/logout', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
 app.get('/api/auth/me', authRequired, async (req: AuthenticatedRequest, res) => {
-  res.json({ user: req.user });
+  res.setHeader('Cache-Control', 'no-store');
+  const user = await getUserById(req.user!.id);
+  if (!user) {
+    clearSessionCookie(req, res);
+    res.status(401).json({ error: 'Account no longer exists.' });
+    return;
+  }
+  res.json({
+    user: {
+      id: user.id,
+      email: user.email,
+      name: user.name,
+      role: user.role,
+      emailVerified: user.emailVerified,
+      emailVerifiedAt: user.emailVerifiedAt,
+      createdAt: user.createdAt,
+    },
+  });
 });
 
 app.post('/api/auth/forgot-password', async (req, res) => {

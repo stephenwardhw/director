@@ -43,12 +43,16 @@ export async function apiRequest<T>(
   if (options.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('X-Requested-With')) {
+    headers.set('X-Requested-With', 'Director');
+  }
   if (sessionToken) {
     headers.set('Authorization', `Bearer ${sessionToken}`);
   }
 
   const response = await fetch(path, {
     ...options,
+    credentials: 'same-origin',
     headers,
   });
 

@@ -66,7 +66,10 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+              urlPattern: ({ url }) =>
+                url.pathname.startsWith('/api/') &&
+                !url.pathname.startsWith('/api/auth/') &&
+                !url.pathname.startsWith('/api/admin/'),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'director-api-cache',

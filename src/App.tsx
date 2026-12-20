@@ -79,6 +79,7 @@ export default function App() {
 
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
   const [user, setUser] = useState<User | null>(null);
+  const [checkingSession, setCheckingSession] = useState(true);
   const [resetToken, setResetToken] = useState<string | null>(() => {
     const params = new URLSearchParams(window.location.search);
     return params.get('resetToken');
@@ -116,21 +117,44 @@ export default function App() {
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
 
   useEffect(() => {
-    apiRequest<BootstrapInfo>('/api/bootstrap')
-      .then((info) => setBootstrap(info))
+    let cancelled = false;
+    const bootstrapPromise = apiRequest<BootstrapInfo>('/api/bootstrap')
+      .then((info) => {
+        if (!cancelled) setBootstrap(info);
+      })
       .catch(() => {
-        setBootstrap({
-          version: '1.0.0',
-          needsSetup: false,
-          requiresSetupKey: false,
-          smtpConfigured: false,
-          emailVerificationRequired: false,
-          adminVpnEnforced: false,
-          adminVpnAllowed: true,
-          storageDriver: 'memory',
-          mysqlConfigured: false,
-        });
+        if (!cancelled) {
+          setBootstrap({
+            version: '1.0.0',
+            needsSetup: false,
+            requiresSetupKey: false,
+            smtpConfigured: false,
+            emailVerificationRequired: false,
+            adminVpnEnforced: false,
+            adminVpnAllowed: true,
+            storageDriver: 'memory',
+            mysqlConfigured: false,
+          });
+        }
       });
+
+    const sessionPromise = apiRequest<{ user: User }>('/api/auth/me')
+      .then((res) => {
+        if (!cancelled && res?.user) {
+          setUser(res.user);
+        }
+      })
+      .catch(() => {
+        // No active session cookie; remain on sign-in screen
+      });
+
+    void Promise.all([bootstrapPromise, sessionPromise]).finally(() => {
+      if (!cancelled) setCheckingSession(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const loadLibrary = useCallback(async (isManualRefresh = false) => {
@@ -201,6 +225,12 @@ export default function App() {
   }, [user, loadLibrary]);
 
   const handleLogout = () => {
+    void apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {
+      // Ignore network errors while clearing local state
+    });
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      void window.caches.delete('director-api-cache').catch(() => {});
+    }
     setSessionToken(null);
     setUser(null);
     setActiveTab('shelves');
@@ -276,7 +306,7 @@ export default function App() {
     });
   }, [movies, selectedListId, watchFilter, searchQuery]);
 
-  if (!bootstrap) {
+  if (!bootstrap || checkingSession) {
     return (
       <div className="min-h-dvh flex items-center justify-center">
         <div className="flex items-center gap-3 text-[#b8ae9e]">
