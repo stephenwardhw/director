@@ -859,6 +859,17 @@ export class ErrorOverlay extends HTMLElement {}
     });
   }
 
+  httpServer.on('error', (err: NodeJS.ErrnoException) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(
+        `[Director] Port ${config.port} is already in use on 0.0.0.0. Stop the process using that port or set a different PORT in .env (and restart PM2 with --update-env).`
+      );
+    } else {
+      console.error('[Director] Server error:', err.message);
+    }
+    process.exit(1);
+  });
+
   httpServer.listen(config.port, '0.0.0.0', () => {
     console.log(`[Director] v${getBuildVersion()} running on http://0.0.0.0:${config.port} (${isProd ? 'production' : 'development'})`);
   });
