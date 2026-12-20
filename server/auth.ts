@@ -1,12 +1,13 @@
 import crypto from 'node:crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { config } from './config.ts';
 
 const SESSION_SECRET =
   (process.env.SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
 
 const SESSION_COOKIE_NAME = 'director_session';
-const TOKEN_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
-const TOKEN_TTL_SECONDS = Math.floor(TOKEN_TTL_MS / 1000);
+const TOKEN_TTL_MS = config.sessionTtlMs;
+const TOKEN_TTL_SECONDS = Math.max(1, Math.floor(TOKEN_TTL_MS / 1000));
 
 export interface AuthTokenPayload {
   userId: number;

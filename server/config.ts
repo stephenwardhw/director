@@ -28,6 +28,32 @@ export function getBuildVersion(): string {
   return '1.0.0';
 }
 
+const DEFAULT_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+const MIN_SESSION_TTL_MS = 1000 * 60 * 5; // 5 minutes
+const MAX_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 365; // 365 days
+
+function parseSessionExpiryMs(raw: string | undefined): number {
+  if (!raw || !raw.trim()) return DEFAULT_SESSION_TTL_MS;
+  const match = raw.trim().toLowerCase().match(/^(\d+(?:\.\d+)?)\s*(s|m|h|d|w)?$/);
+  if (!match) {
+    console.warn(`[Director] Invalid SESSION_EXPIRY "${raw}"; defaulting to 7d.`);
+    return DEFAULT_SESSION_TTL_MS;
+  }
+  const amount = Number.parseFloat(match[1]);
+  const unit = match[2] || 'h';
+  if (!Number.isFinite(amount) || amount <= 0) return DEFAULT_SESSION_TTL_MS;
+
+  const multipliers: Record<string, number> = {
+    s: 1000,
+    m: 1000 * 60,
+    h: 1000 * 60 * 60,
+    d: 1000 * 60 * 60 * 24,
+    w: 1000 * 60 * 60 * 24 * 7,
+  };
+  const ms = Math.round(amount * (multipliers[unit] || multipliers.h));
+  return Math.min(MAX_SESSION_TTL_MS, Math.max(MIN_SESSION_TTL_MS, ms));
+}
+
 export const config = {
   port: Math.max(1, Number.parseInt(process.env.PORT || '3000', 10) || 3000),
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -63,4 +89,5 @@ export const config = {
     tlsRejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED,
   },
   requireEmailVerificationEnv: (process.env.REQUIRE_EMAIL_VERIFICATION || '').trim().toLowerCase(),
+  sessionTtlMs: parseSessionExpiryMs(process.env.SESSION_EXPIRY),
 };
