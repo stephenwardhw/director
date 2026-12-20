@@ -8,6 +8,7 @@ import {
   Link2,
   List as ListIcon,
   LogOut,
+  Play,
   Plus,
   RefreshCw,
   ScanBarcode,
@@ -898,9 +899,11 @@ export default function App() {
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     onClick={(e) => e.stopPropagation()}
-                                    aria-label={`Open ${m.title} on ${m.platformName}`}
-                                    className="text-[#f0c078] hover:underline"
+                                    aria-label={`Stream ${m.title} on ${m.platformName}`}
+                                    className="ml-1 inline-flex items-center gap-1 text-[#f0c078] hover:text-[#f4efe6] hover:underline font-medium whitespace-nowrap"
                                   >
+                                    <Play className="w-3 h-3 fill-current" />
+                                    Stream
                                     <ExternalLink className="w-3 h-3" />
                                   </a>
                                 )}

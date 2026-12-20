@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Disc3, Film, Star, Tv } from 'lucide-react';
+import { Check, Disc3, Film, Play, Star, Tv } from 'lucide-react';
 import { safeExternalUrl } from '../lib/api';
 import type { Movie } from '../types';
 
@@ -25,6 +25,7 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const poster = safeExternalUrl(movie.posterUrl);
+  const streamLink = safeExternalUrl(movie.platformUrl);
   const showFallback = !poster || imgFailed;
   const grad = SLEEVE_GRADIENTS[movie.id % SLEEVE_GRADIENTS.length];
 
@@ -124,13 +125,29 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
         >
           {movie.title}
         </button>
-        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-[#a59b8b] truncate">
-          {movie.platformType === 'physical' ? (
-            <Disc3 className="w-3 h-3 shrink-0 text-[#c9b79c]" />
-          ) : (
-            <Tv className="w-3 h-3 shrink-0 text-[#d4943a]/85" />
+        <div className="mt-0.5 flex items-center justify-between gap-2 text-xs text-[#a59b8b]">
+          <div className="flex items-center gap-1.5 min-w-0">
+            {movie.platformType === 'physical' ? (
+              <Disc3 className="w-3 h-3 shrink-0 text-[#c9b79c]" />
+            ) : (
+              <Tv className="w-3 h-3 shrink-0 text-[#d4943a]/85" />
+            )}
+            <span className="truncate">{movie.platformName}</span>
+          </div>
+          {streamLink && (
+            <a
+              href={streamLink}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              title={`Stream ${movie.title}`}
+              aria-label={`Stream ${movie.title}`}
+              className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#f0c078] hover:text-[#f4efe6] shrink-0 whitespace-nowrap transition-colors"
+            >
+              <Play className="w-3 h-3 fill-current" />
+              Stream
+            </a>
           )}
-          <span className="truncate">{movie.platformName}</span>
         </div>
       </div>
     </article>

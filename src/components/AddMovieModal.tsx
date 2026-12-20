@@ -564,7 +564,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                   </select>
                 </div>
 
-                {selectedPlatform?.type === 'physical' ? (
+                {selectedPlatform?.type === 'physical' && (
                   <div>
                     <label htmlFor="movie-location" className="block text-xs font-medium text-[#d8cfc0] mb-1">
                       Physical Location
@@ -578,21 +578,34 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                       className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
                     />
                   </div>
-                ) : (
-                  <div>
-                    <label htmlFor="movie-platform-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                      Streaming / Platform Link
-                    </label>
-                    <input
-                      id="movie-platform-url"
-                      type="url"
-                      value={platformUrl}
-                      onChange={(e) => setPlatformUrl(e.target.value)}
-                      placeholder="https://..."
-                      className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                    />
-                  </div>
                 )}
+
+                <div className={selectedPlatform?.type === 'physical' ? 'sm:col-span-2' : ''}>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="movie-platform-url" className="block text-xs font-medium text-[#d8cfc0]">
+                      Streaming URL (direct watch link)
+                    </label>
+                    {safeExternalUrl(platformUrl) && (
+                      <a
+                        href={safeExternalUrl(platformUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] font-medium text-[#f0c078] hover:underline"
+                      >
+                        Test link
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    id="movie-platform-url"
+                    type="url"
+                    value={platformUrl}
+                    onChange={(e) => setPlatformUrl(e.target.value)}
+                    placeholder="https://... (direct link to stream this movie)"
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -6,6 +6,7 @@ import {
   Film,
   MapPin,
   Pencil,
+  Play,
   Send,
   Star,
   Trash2,
@@ -309,10 +310,16 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                         href={platformLink}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="ml-1 inline-flex items-center gap-1 text-xs text-[#f0c078] hover:underline"
+                        className="ml-1 inline-flex items-center gap-1 text-xs text-[#f0c078] hover:underline truncate"
                       >
-                        Open
-                        <ExternalLink className="w-3 h-3" />
+                        {(() => {
+                          try {
+                            return new URL(platformLink).hostname.replace(/^www\./, '');
+                          } catch {
+                            return 'Open stream';
+                          }
+                        })()}
+                        <ExternalLink className="w-3 h-3 shrink-0" />
                       </a>
                     )}
                   </div>
@@ -331,13 +338,28 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
                 {/* Action buttons */}
                 <div className="mt-6 flex flex-wrap items-center gap-2">
+                  {platformLink && (
+                    <a
+                      href={platformLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[42px] px-4 rounded-lg text-xs font-semibold bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f] inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-current" />
+                      Stream Now
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => onToggleWatched(movie)}
                     className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-                      movie.watched
+                      movie.watched && !platformLink
                         ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
-                        : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
+                        : movie.watched
+                          ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
+                          : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
                     }`}
                   >
                     <Check className="w-4 h-4" />
