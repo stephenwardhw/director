@@ -1,5 +1,6 @@
 import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
@@ -786,10 +787,57 @@ app.use('/admin', vpnGuardForAdmin);
 async function startServer() {
   await ensureDbReady();
   const isProd = config.nodeEnv === 'production';
+  const httpServer = http.createServer(app);
 
   if (!isProd) {
+    const enableLocalHmr =
+      process.env.ENABLE_HMR === 'true' && process.env.DISABLE_HMR !== 'true';
+    if (!enableLocalHmr) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  }
+  style.textContent = content;
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style) {
+    style.remove();
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url) { return url; }
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: enableLocalHmr ? { server: httpServer } : false,
+        ws: enableLocalHmr ? undefined : false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -811,7 +859,7 @@ async function startServer() {
     });
   }
 
-  app.listen(config.port, '0.0.0.0', () => {
+  httpServer.listen(config.port, '0.0.0.0', () => {
     console.log(`[Director] v${getBuildVersion()} running on http://0.0.0.0:${config.port} (${isProd ? 'production' : 'development'})`);
   });
 }
