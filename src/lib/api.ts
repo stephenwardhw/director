@@ -27,9 +27,11 @@ export function safeExternalUrl(raw: string | null | undefined): string | null {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -60,7 +62,11 @@ export async function apiRequest<T>(
       typeof (data as { error?: unknown })?.error === 'string'
         ? (data as { error: string }).error
         : `Request failed (${response.status})`;
-    throw new ApiError(message, response.status);
+    const code =
+      typeof (data as { code?: unknown })?.code === 'string'
+        ? (data as { code: string }).code
+        : undefined;
+    throw new ApiError(message, response.status, code);
   }
 
   return data as T;

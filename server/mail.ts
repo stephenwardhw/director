@@ -72,3 +72,35 @@ export async function sendPasswordResetEmail(
 
   return { sent: true, mode: 'smtp' };
 }
+
+export async function sendEmailVerificationEmail(
+  toEmail: string,
+  recipientName: string,
+  verifyUrl: string
+): Promise<{ sent: boolean; mode: 'smtp' | 'unavailable'; message?: string }> {
+  if (!isSmtpConfigured()) {
+    return {
+      sent: false,
+      mode: 'unavailable',
+      message: 'SMTP mail server is not configured in .env.',
+    };
+  }
+
+  const transport = createMailTransport();
+  await transport.sendMail({
+    from: config.smtp.from,
+    to: toEmail,
+    subject: 'Verify your Director email address',
+    text: [
+      `Hello ${recipientName},`,
+      '',
+      'Welcome to Director! Please verify your email address to activate your account.',
+      'Open the link below within 24 hours:',
+      verifyUrl,
+      '',
+      'If you did not create this account, you can safely ignore this email.',
+    ].join('\n'),
+  });
+
+  return { sent: true, mode: 'smtp' };
+}

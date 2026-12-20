@@ -17,8 +17,10 @@ import {
 import { config, getBuildVersion } from './server/config.ts';
 import {
   canUserSeeList,
+  consumeEmailVerification,
   consumePasswordReset,
   countUsers,
+  createEmailVerification,
   createGroup,
   createList,
   createMovie,
@@ -50,6 +52,7 @@ import {
   updateMovie,
   updatePlatform,
   updateRecommendationStatus,
+  updateUserAdmin,
   updateUserPassword,
   updateUserRole,
   upsertReview,
@@ -60,7 +63,11 @@ import {
   parseStreamingShareLink,
   searchImdbByTitle,
 } from './server/lookups.ts';
-import { isSmtpConfigured, sendPasswordResetEmail } from './server/mail.ts';
+import {
+  isSmtpConfigured,
+  sendEmailVerificationEmail,
+  sendPasswordResetEmail,
+} from './server/mail.ts';
 import type { ShareScope } from './server/types.ts';
 import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
 
@@ -87,6 +94,37 @@ function parseOptionalInt(raw: unknown): number | null {
   if (raw === null || raw === undefined || raw === '') return null;
   const num = Number.parseInt(String(raw), 10);
   return Number.isFinite(num) ? num : null;
+}
+
+function isEmailVerificationRequired(): boolean {
+  if (config.requireEmailVerificationEnv === 'true' || config.requireEmailVerificationEnv === '1') {
+    return true;
+  }
+  if (config.requireEmailVerificationEnv === 'false' || config.requireEmailVerificationEnv === '0') {
+    return false;
+  }
+  return isSmtpConfigured();
+}
+
+async function issueAndSendVerificationEmail(
+  req: express.Request,
+  user: { id: number; email: string; name: string }
+): Promise<{ sent: boolean; smtpConfigured: boolean; error?: string }> {
+  const { raw, hash } = generateResetToken();
+  await createEmailVerification(user.id, hash, Date.now() + 1000 * 60 * 60 * 24);
+  if (!isSmtpConfigured()) {
+    return { sent: false, smtpConfigured: false };
+  }
+  const baseUrl = config.appUrl || `${req.protocol}://${req.get('host')}`;
+  const verifyUrl = `${baseUrl}/?verifyToken=${encodeURIComponent(raw)}`;
+  try {
+    await sendEmailVerificationEmail(user.email, user.name, verifyUrl);
+    return { sent: true, smtpConfigured: true };
+  } catch (mailErr) {
+    const msg = mailErr instanceof Error ? mailErr.message : String(mailErr);
+    console.warn('[Director] Verification email failed:', msg);
+    return { sent: false, smtpConfigured: true, error: msg };
+  }
 }
 
 const authRequired = requireAuth(async (id) => {
@@ -117,6 +155,7 @@ app.get('/api/bootstrap', async (req, res) => {
     needsSetup: userCount === 0,
     requiresSetupKey: Boolean(config.adminSetupKey),
     smtpConfigured: isSmtpConfigured(),
+    emailVerificationRequired: isEmailVerificationRequired(),
     adminVpnEnforced: config.adminVpnEnforce,
     adminVpnAllowed: isIpAllowedForAdmin(clientIp),
     storageDriver: storage.driver,
@@ -156,7 +195,7 @@ app.post('/api/auth/setup', async (req, res) => {
       return;
     }
 
-    const user = await createUser(email, name, hashPassword(password), 'admin', true);
+    const user = await createUser(email, name, hashPassword(password), 'admin', true, true);
     const token = signAuthToken(user);
     res.status(201).json({ user, token });
   } catch (err) {
@@ -190,14 +229,45 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     const userCount = await countUsers();
-    const role = userCount === 0 ? 'admin' : 'user';
-    const user = await createUser(email, name, hashPassword(password), role, userCount === 0);
-    // Give every new regular user a default private watchlist
-    if (userCount > 0) {
-      await createList(user.id, 'My Watchlist', 'Movies I want to watch next.', 'private');
+    const isFirstUser = userCount === 0;
+    const role = isFirstUser ? 'admin' : 'user';
+    const user = await createUser(email, name, hashPassword(password), role, isFirstUser, isFirstUser);
+
+    if (isFirstUser) {
+      const token = signAuthToken(user);
+      res.status(201).json({ user, token, requiresVerification: false });
+      return;
     }
+
+    // Give every new regular user a default private watchlist
+    await createList(user.id, 'My Watchlist', 'Movies I want to watch next.', 'private');
+
+    const requireVerification = isEmailVerificationRequired();
+    const mailResult = await issueAndSendVerificationEmail(req, user);
+
+    if (requireVerification) {
+      res.status(201).json({
+        user,
+        requiresVerification: true,
+        smtpConfigured: mailResult.smtpConfigured,
+        verificationSent: mailResult.sent,
+        message: mailResult.sent
+          ? 'Account created! Please check your email and click the verification link to activate your account.'
+          : mailResult.smtpConfigured
+            ? 'Account created, but the verification email could not be sent right now. Use "Resend verification email" or ask an administrator to verify your account.'
+            : 'Account created and marked pending verification. Configure SMTP_HOST in .env or ask an administrator to verify your account.',
+      });
+      return;
+    }
+
     const token = signAuthToken(user);
-    res.status(201).json({ user, token });
+    res.status(201).json({
+      user,
+      token,
+      requiresVerification: false,
+      smtpConfigured: mailResult.smtpConfigured,
+      verificationSent: mailResult.sent,
+    });
   } catch (err) {
     const code = (err as { code?: string })?.code;
     if (code === 'ER_DUP_ENTRY') {
@@ -224,11 +294,22 @@ app.post('/api/auth/login', async (req, res) => {
       return;
     }
 
+    if (isEmailVerificationRequired() && !user.emailVerified) {
+      res.status(403).json({
+        error: 'Please verify your email address before signing in.',
+        code: 'EMAIL_NOT_VERIFIED',
+        email: user.email,
+      });
+      return;
+    }
+
     const publicUser = {
       id: user.id,
       email: user.email,
       name: user.name,
       role: user.role,
+      emailVerified: user.emailVerified,
+      emailVerifiedAt: user.emailVerifiedAt,
       createdAt: user.createdAt,
     };
     const token = signAuthToken(publicUser);
@@ -291,6 +372,51 @@ app.post('/api/auth/reset-password', async (req, res) => {
     res.json({ message: 'Password updated. You can now sign in with your new password.' });
   } catch {
     res.status(500).json({ error: 'Unable to reset password.' });
+  }
+});
+
+app.post('/api/auth/verify-email', async (req, res) => {
+  try {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    if (!token) {
+      res.status(400).json({ error: 'A valid email verification token is required.' });
+      return;
+    }
+    const verifiedUser = await consumeEmailVerification(hashToken(token));
+    if (!verifiedUser) {
+      res.status(400).json({ error: 'This verification link is invalid or has expired.' });
+      return;
+    }
+    res.json({
+      user: verifiedUser,
+      message: 'Email address verified! You can now sign in to Director.',
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to verify email address.' });
+  }
+});
+
+app.post('/api/auth/resend-verification', async (req, res) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    const user = await getUserByEmail(email);
+    if (user && !user.emailVerified) {
+      await issueAndSendVerificationEmail(req, user);
+    }
+
+    res.json({
+      message: isSmtpConfigured()
+        ? 'If an unverified account matches that email, a new verification link has been sent.'
+        : 'SMTP mail server is not configured in .env. Ask an administrator to verify your account manually.',
+      smtpConfigured: isSmtpConfigured(),
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to resend verification email.' });
   }
 });
 
@@ -706,6 +832,7 @@ app.get('/api/admin/overview', async (req, res) => {
     storageDriver: storage.driver,
     mysqlConfigured: storage.mysqlConfigured,
     smtpConfigured: isSmtpConfigured(),
+    emailVerificationRequired: isEmailVerificationRequired(),
     adminVpnEnforced: config.adminVpnEnforce,
     clientIp: getClientIp(req),
     allowedCidrs: config.adminAllowedCidrs,
@@ -757,6 +884,164 @@ app.delete('/api/admin/platforms/:id', async (req, res) => {
   const id = Number(req.params.id);
   await deletePlatform(id);
   res.json({ deleted: true });
+});
+
+app.post('/api/admin/users', async (req, res) => {
+  try {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const role = req.body?.role === 'admin' ? 'admin' : 'user';
+    const emailVerified = req.body?.emailVerified !== undefined ? Boolean(req.body.emailVerified) : true;
+    const sendVerification = Boolean(req.body?.sendVerification);
+
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Please provide a valid email address.' });
+      return;
+    }
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Please enter a display name (at least 2 characters).' });
+      return;
+    }
+    if (password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+
+    const user = await createUser(email, name, hashPassword(password), role, false, emailVerified);
+    await createList(user.id, 'My Watchlist', 'Movies I want to watch next.', 'private');
+
+    let verificationSent = false;
+    let message = `Created account for ${user.name}.`;
+    if (!emailVerified && sendVerification) {
+      const mailResult = await issueAndSendVerificationEmail(req, user);
+      verificationSent = mailResult.sent;
+      if (mailResult.sent) {
+        message = `Created account for ${user.name} and sent a verification email.`;
+      } else if (mailResult.smtpConfigured) {
+        message = `Created account for ${user.name}, but sending the verification email failed.`;
+      } else {
+        message = `Created account for ${user.name} as pending verification (SMTP is not configured in .env).`;
+      }
+    }
+
+    res.status(201).json({ user, verificationSent, message });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'An account with that email already exists.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to create user account.' });
+  }
+});
+
+app.put('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+
+    const updates: {
+      name?: string;
+      email?: string;
+      role?: 'user' | 'admin';
+      emailVerified?: boolean;
+      passwordHash?: string;
+    } = {};
+
+    if (req.body?.name !== undefined) {
+      const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+      if (name.length < 2) {
+        res.status(400).json({ error: 'Display name must be at least 2 characters.' });
+        return;
+      }
+      updates.name = name;
+    }
+    if (req.body?.email !== undefined) {
+      const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      if (!email || !email.includes('@')) {
+        res.status(400).json({ error: 'Please provide a valid email address.' });
+        return;
+      }
+      updates.email = email;
+    }
+    if (req.body?.role !== undefined) {
+      const role = req.body.role === 'admin' ? 'admin' : 'user';
+      if (id === req.user!.id && role !== 'admin') {
+        res.status(400).json({ error: 'You cannot remove your own administrator role.' });
+        return;
+      }
+      updates.role = role;
+    }
+    if (req.body?.emailVerified !== undefined) {
+      const verified = Boolean(req.body.emailVerified);
+      if (id === req.user!.id && !verified && isEmailVerificationRequired()) {
+        res.status(400).json({ error: 'You cannot mark your own account unverified while verification is required.' });
+        return;
+      }
+      updates.emailVerified = verified;
+    }
+    if (typeof req.body?.password === 'string' && req.body.password.length > 0) {
+      if (req.body.password.length < 6) {
+        res.status(400).json({ error: 'New password must be at least 6 characters.' });
+        return;
+      }
+      updates.passwordHash = hashPassword(req.body.password);
+    }
+
+    const updated = await updateUserAdmin(id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    res.json({ user: updated, message: `Updated account for ${updated.name}.` });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'Another account is already using that email address.' });
+      return;
+    }
+    res.status(500).json({ error: 'Unable to update user account.' });
+  }
+});
+
+app.post('/api/admin/users/:id/send-verification', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'Invalid user ID.' });
+      return;
+    }
+    const target = await getUserById(id);
+    if (!target) {
+      res.status(404).json({ error: 'User account not found.' });
+      return;
+    }
+    if (target.emailVerified) {
+      res.status(400).json({ error: 'This user account is already verified.' });
+      return;
+    }
+    if (!isSmtpConfigured()) {
+      res.status(400).json({
+        error: 'SMTP mail server is not configured in .env. You can mark the account verified manually instead.',
+      });
+      return;
+    }
+    const result = await issueAndSendVerificationEmail(req, target);
+    if (!result.sent) {
+      res.status(500).json({ error: 'Unable to send verification email. Check your SMTP settings.' });
+      return;
+    }
+    res.json({
+      verificationSent: true,
+      message: `Verification email sent to ${target.email}.`,
+    });
+  } catch {
+    res.status(500).json({ error: 'Unable to send verification email.' });
+  }
 });
 
 app.put('/api/admin/users/:id/role', async (req: AuthenticatedRequest, res) => {

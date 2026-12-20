@@ -6,6 +6,8 @@ export interface DbUser {
   name: string;
   passwordHash: string;
   role: UserRole;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
   createdAt: string;
 }
 
@@ -14,6 +16,8 @@ export interface PublicUser {
   email: string;
   name: string;
   role: UserRole;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
   createdAt: string;
 }
 

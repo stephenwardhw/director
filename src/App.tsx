@@ -83,6 +83,10 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('resetToken');
   });
+  const [verifyToken, setVerifyToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('verifyToken');
+  });
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('shelves');
   const [lists, setLists] = useState<MovieList[]>([]);
@@ -120,6 +124,7 @@ export default function App() {
           needsSetup: false,
           requiresSetupKey: false,
           smtpConfigured: false,
+          emailVerificationRequired: false,
           adminVpnEnforced: false,
           adminVpnAllowed: true,
           storageDriver: 'memory',
@@ -287,15 +292,22 @@ export default function App() {
       <AuthScreen
         bootstrap={bootstrap}
         initialResetToken={resetToken}
+        initialVerifyToken={verifyToken}
         onAuthenticated={(authenticatedUser) => {
           setUser(authenticatedUser);
           setBootstrap((prev) => (prev ? { ...prev, needsSetup: false } : prev));
         }}
         onClearResetToken={() => {
           setResetToken(null);
-          if (window.location.search.includes('resetToken')) {
-            window.history.replaceState({}, '', window.location.pathname);
-          }
+          const url = new URL(window.location.href);
+          url.searchParams.delete('resetToken');
+          window.history.replaceState({}, '', `${url.pathname}${url.search}`);
+        }}
+        onClearVerifyToken={() => {
+          setVerifyToken(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('verifyToken');
+          window.history.replaceState({}, '', `${url.pathname}${url.search}`);
         }}
       />
     );

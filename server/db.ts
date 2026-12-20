@@ -79,6 +79,7 @@ interface MemoryStore {
   seq: Record<string, number>;
   users: DbUser[];
   resets: Array<{ id: number; userId: number; tokenHash: string; expiresAt: number; used: boolean }>;
+  verifications: Array<{ id: number; userId: number; tokenHash: string; expiresAt: number; used: boolean }>;
   platforms: Platform[];
   groups: Array<{ id: number; name: string; ownerId: number; createdAt: string }>;
   groupMembers: Array<{ groupId: number; userId: number }>;
@@ -134,6 +135,7 @@ const mem: MemoryStore = {
   seq: {},
   users: [],
   resets: [],
+  verifications: [],
   platforms: [],
   groups: [],
   groupMembers: [],
@@ -159,6 +161,8 @@ function toPublicUser(u: DbUser): PublicUser {
     email: u.email,
     name: u.name,
     role: u.role,
+    emailVerified: u.emailVerified,
+    emailVerifiedAt: u.emailVerifiedAt,
     createdAt: u.createdAt,
   };
 }
@@ -298,6 +302,8 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
       name VARCHAR(120) NOT NULL,
       password_hash VARCHAR(255) NOT NULL,
       role ENUM('user','admin') NOT NULL DEFAULT 'user',
+      email_verified TINYINT(1) NOT NULL DEFAULT 0,
+      email_verified_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     `CREATE TABLE IF NOT EXISTS password_resets (
@@ -308,6 +314,16 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
       used TINYINT(1) NOT NULL DEFAULT 0,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
       INDEX idx_token_hash (token_hash),
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS email_verifications (
+      id INT AUTO_INCREMENT PRIMARY KEY,
+      user_id INT NOT NULL,
+      token_hash CHAR(64) NOT NULL,
+      expires_at DATETIME NOT NULL,
+      used TINYINT(1) NOT NULL DEFAULT 0,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX idx_verify_token_hash (token_hash),
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     `CREATE TABLE IF NOT EXISTS platforms (
@@ -410,6 +426,17 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
     await p.query(sql);
   }
 
+  // Safely migrate existing users tables created before email verification existed
+  const [colRows] = await p.execute<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'email_verified'`
+  );
+  if (colRows.length === 0) {
+    await p.query('ALTER TABLE users ADD COLUMN email_verified TINYINT(1) NOT NULL DEFAULT 0');
+    await p.query('ALTER TABLE users ADD COLUMN email_verified_at DATETIME NULL');
+    await p.query('UPDATE users SET email_verified = 1, email_verified_at = NOW()');
+  }
+
   const [existing] = await p.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM platforms');
   const count = Number(existing[0]?.cnt || 0);
   if (count === 0) {
@@ -472,7 +499,7 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
   const normalized = email.trim().toLowerCase();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, password_hash, role, created_at FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, email, name, password_hash, role, email_verified, email_verified_at, created_at FROM users WHERE email = ? LIMIT 1',
       [normalized]
     );
     const r = rows[0];
@@ -483,6 +510,8 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
       name: String(r.name),
       passwordHash: String(r.password_hash),
       role: r.role as UserRole,
+      emailVerified: Number(r.email_verified) === 1,
+      emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
     };
   }
@@ -493,7 +522,7 @@ export async function getUserById(id: number): Promise<DbUser | null> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, password_hash, role, created_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, email, name, password_hash, role, email_verified, email_verified_at, created_at FROM users WHERE id = ? LIMIT 1',
       [id]
     );
     const r = rows[0];
@@ -504,6 +533,8 @@ export async function getUserById(id: number): Promise<DbUser | null> {
       name: String(r.name),
       passwordHash: String(r.password_hash),
       role: r.role as UserRole,
+      emailVerified: Number(r.email_verified) === 1,
+      emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
     };
   }
@@ -514,13 +545,15 @@ export async function getAllUsers(): Promise<PublicUser[]> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.query<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, role, created_at FROM users ORDER BY name ASC, id ASC'
+      'SELECT id, email, name, role, email_verified, email_verified_at, created_at FROM users ORDER BY name ASC, id ASC'
     );
     return rows.map((r) => ({
       id: Number(r.id),
       email: String(r.email),
       name: String(r.name),
       role: r.role as UserRole,
+      emailVerified: Number(r.email_verified) === 1,
+      emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
     }));
   }
@@ -534,23 +567,27 @@ export async function createUser(
   name: string,
   passwordHash: string,
   role: UserRole,
-  seedCatalog = false
+  seedCatalog = false,
+  emailVerified = false
 ): Promise<PublicUser> {
   await ensureDbReady();
   const normalized = email.trim().toLowerCase();
   const cleanName = name.trim();
+  const verifiedAt = emailVerified ? new Date() : null;
   let created: PublicUser;
 
   if (activeDriver === 'mysql' && pool) {
     const [result] = await pool.execute<mysql.ResultSetHeader>(
-      'INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?)',
-      [normalized, cleanName, passwordHash, role]
+      'INSERT INTO users (email, name, password_hash, role, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, ?)',
+      [normalized, cleanName, passwordHash, role, emailVerified ? 1 : 0, verifiedAt]
     );
     created = {
       id: result.insertId,
       email: normalized,
       name: cleanName,
       role,
+      emailVerified,
+      emailVerifiedAt: verifiedAt ? verifiedAt.toISOString() : null,
       createdAt: nowIso(),
     };
   } else {
@@ -565,6 +602,8 @@ export async function createUser(
       name: cleanName,
       passwordHash,
       role,
+      emailVerified,
+      emailVerifiedAt: verifiedAt ? verifiedAt.toISOString() : null,
       createdAt: nowIso(),
     };
     mem.users.push(user);
@@ -577,6 +616,61 @@ export async function createUser(
   return created;
 }
 
+export async function updateUserAdmin(
+  id: number,
+  updates: {
+    name?: string;
+    email?: string;
+    role?: UserRole;
+    emailVerified?: boolean;
+    passwordHash?: string;
+  }
+): Promise<PublicUser | null> {
+  await ensureDbReady();
+  const existing = await getUserById(id);
+  if (!existing) return null;
+
+  const nextName = updates.name !== undefined ? updates.name.trim() : existing.name;
+  const nextEmail = updates.email !== undefined ? updates.email.trim().toLowerCase() : existing.email;
+  const nextRole = updates.role !== undefined ? updates.role : existing.role;
+  const nextVerified = updates.emailVerified !== undefined ? updates.emailVerified : existing.emailVerified;
+  const nextVerifiedAt = nextVerified ? (existing.emailVerifiedAt || nowIso()) : null;
+  const nextPasswordHash = updates.passwordHash !== undefined ? updates.passwordHash : existing.passwordHash;
+
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      `UPDATE users SET name = ?, email = ?, role = ?, email_verified = ?, email_verified_at = ?, password_hash = ?
+       WHERE id = ?`,
+      [
+        nextName,
+        nextEmail,
+        nextRole,
+        nextVerified ? 1 : 0,
+        nextVerifiedAt ? new Date(nextVerifiedAt) : null,
+        nextPasswordHash,
+        id,
+      ]
+    );
+  } else {
+    if (nextEmail !== existing.email && mem.users.some((u) => u.email === nextEmail && u.id !== id)) {
+      const err = new Error('Duplicate email') as Error & { code?: string };
+      err.code = 'ER_DUP_ENTRY';
+      throw err;
+    }
+    const target = mem.users.find((u) => u.id === id);
+    if (!target) return null;
+    target.name = nextName;
+    target.email = nextEmail;
+    target.role = nextRole;
+    target.emailVerified = nextVerified;
+    target.emailVerifiedAt = nextVerifiedAt;
+    target.passwordHash = nextPasswordHash;
+  }
+
+  const updated = await getUserById(id);
+  return updated ? toPublicUser(updated) : null;
+}
+
 export async function updateUserRole(id: number, role: UserRole): Promise<void> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
@@ -585,6 +679,24 @@ export async function updateUserRole(id: number, role: UserRole): Promise<void> 
   }
   const u = mem.users.find((x) => x.id === id);
   if (u) u.role = role;
+}
+
+export async function setUserEmailVerified(id: number, verified: boolean): Promise<void> {
+  await ensureDbReady();
+  const verifiedAt = verified ? new Date() : null;
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('UPDATE users SET email_verified = ?, email_verified_at = ? WHERE id = ?', [
+      verified ? 1 : 0,
+      verifiedAt,
+      id,
+    ]);
+    return;
+  }
+  const u = mem.users.find((x) => x.id === id);
+  if (u) {
+    u.emailVerified = verified;
+    u.emailVerifiedAt = verifiedAt ? verifiedAt.toISOString() : null;
+  }
 }
 
 export async function updateUserPassword(id: number, passwordHash: string): Promise<void> {
@@ -604,6 +716,8 @@ export async function deleteUser(id: number): Promise<void> {
     return;
   }
   mem.users = mem.users.filter((u) => u.id !== id);
+  mem.verifications = mem.verifications.filter((v) => v.userId !== id);
+  mem.resets = mem.resets.filter((r) => r.userId !== id);
   const ownedGroupIds = new Set(mem.groups.filter((g) => g.ownerId === id).map((g) => g.id));
   mem.groups = mem.groups.filter((g) => g.ownerId !== id);
   mem.groupMembers = mem.groupMembers.filter((m) => m.userId !== id && !ownedGroupIds.has(m.groupId));
@@ -614,6 +728,49 @@ export async function deleteUser(id: number): Promise<void> {
   mem.movies = mem.movies.filter((m) => !ownedListIds.has(m.listId));
   mem.reviews = mem.reviews.filter((r) => r.userId !== id && !removedMovieIds.has(r.movieId));
   mem.recommendations = mem.recommendations.filter((r) => r.fromUserId !== id && r.toUserId !== id);
+}
+
+// ---------- EMAIL VERIFICATIONS ----------
+export async function createEmailVerification(userId: number, tokenHash: string, expiresAtMs: number): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('UPDATE email_verifications SET used = 1 WHERE user_id = ? AND used = 0', [userId]);
+    await pool.execute(
+      'INSERT INTO email_verifications (user_id, token_hash, expires_at, used) VALUES (?, ?, ?, 0)',
+      [userId, tokenHash, new Date(expiresAtMs)]
+    );
+    return;
+  }
+  mem.verifications.forEach((v) => {
+    if (v.userId === userId && !v.used) v.used = true;
+  });
+  mem.verifications.push({ id: nextId('verifications'), userId, tokenHash, expiresAt: expiresAtMs, used: false });
+}
+
+export async function consumeEmailVerification(tokenHash: string): Promise<PublicUser | null> {
+  await ensureDbReady();
+  let userId: number | null = null;
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT id, user_id, expires_at, used FROM email_verifications WHERE token_hash = ? LIMIT 1',
+      [tokenHash]
+    );
+    const r = rows[0];
+    if (!r || Number(r.used) === 1 || new Date(r.expires_at).getTime() < Date.now()) {
+      return null;
+    }
+    await pool.execute('UPDATE email_verifications SET used = 1 WHERE id = ?', [Number(r.id)]);
+    userId = Number(r.user_id);
+  } else {
+    const found = mem.verifications.find((x) => x.tokenHash === tokenHash && !x.used && x.expiresAt >= Date.now());
+    if (!found) return null;
+    found.used = true;
+    userId = found.userId;
+  }
+
+  await setUserEmailVerified(userId, true);
+  const user = await getUserById(userId);
+  return user ? toPublicUser(user) : null;
 }
 
 // ---------- PASSWORD RESETS ----------

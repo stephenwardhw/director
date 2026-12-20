@@ -62,4 +62,5 @@ export const config = {
     allowInvalidCert: process.env.SMTP_ALLOW_INVALID_CERT === 'true',
     tlsRejectUnauthorized: process.env.SMTP_TLS_REJECT_UNAUTHORIZED,
   },
+  requireEmailVerificationEnv: (process.env.REQUIRE_EMAIL_VERIFICATION || '').trim().toLowerCase(),
 };

@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowLeft, KeyRound, MailCheck } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, CheckCircle2, KeyRound, MailCheck, Send } from 'lucide-react';
 import { ApiError, apiRequest, setSessionToken } from '../lib/api';
 import type { BootstrapInfo, User } from '../types';
 import { DirectorIcon } from './DirectorIcon';
@@ -7,8 +7,10 @@ import { DirectorIcon } from './DirectorIcon';
 interface AuthScreenProps {
   bootstrap: BootstrapInfo;
   initialResetToken: string | null;
+  initialVerifyToken: string | null;
   onAuthenticated: (user: User) => void;
   onClearResetToken: () => void;
+  onClearVerifyToken: () => void;
 }
 
 type AuthMode = 'setup' | 'login' | 'register' | 'forgot' | 'reset';
@@ -16,8 +18,10 @@ type AuthMode = 'setup' | 'login' | 'register' | 'forgot' | 'reset';
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   bootstrap,
   initialResetToken,
+  initialVerifyToken,
   onAuthenticated,
   onClearResetToken,
+  onClearVerifyToken,
 }) => {
   const [mode, setMode] = useState<AuthMode>(() => {
     if (initialResetToken) return 'reset';
@@ -31,8 +35,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [setupKey, setSetupKey] = useState('');
   const [resetToken, setResetToken] = useState(initialResetToken || '');
   const [submitting, setSubmitting] = useState(false);
+  const [resending, setResending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [verifiedBanner, setVerifiedBanner] = useState(false);
+  const [pendingVerifyEmail, setPendingVerifyEmail] = useState<string | null>(null);
+  const handledVerifyTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (initialResetToken) {
@@ -43,10 +51,63 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   }, [initialResetToken, bootstrap.needsSetup]);
 
+  useEffect(() => {
+    if (!initialVerifyToken || handledVerifyTokenRef.current === initialVerifyToken) return;
+    handledVerifyTokenRef.current = initialVerifyToken;
+    setError(null);
+    setNotice(null);
+    setVerifiedBanner(false);
+    setSubmitting(true);
+    apiRequest<{ user?: User; message: string }>('/api/auth/verify-email', {
+      method: 'POST',
+      body: JSON.stringify({ token: initialVerifyToken }),
+    })
+      .then((res) => {
+        setVerifiedBanner(true);
+        setNotice(res.message);
+        if (res.user?.email) setEmail(res.user.email);
+        setPendingVerifyEmail(null);
+        setMode('login');
+      })
+      .catch((err) => {
+        setError(
+          err instanceof ApiError ? err.message : 'This verification link is invalid or has expired.'
+        );
+        setMode('login');
+      })
+      .finally(() => {
+        setSubmitting(false);
+        onClearVerifyToken();
+      });
+  }, [initialVerifyToken, onClearVerifyToken]);
+
+  const handleResendVerification = async () => {
+    const targetEmail = (pendingVerifyEmail || email).trim();
+    if (!targetEmail) {
+      setError('Enter your email address above to resend the verification link.');
+      return;
+    }
+    setResending(true);
+    setError(null);
+    setVerifiedBanner(false);
+    try {
+      const res = await apiRequest<{ message: string }>('/api/auth/resend-verification', {
+        method: 'POST',
+        body: JSON.stringify({ email: targetEmail }),
+      });
+      setNotice(res.message);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to resend verification email.');
+    } finally {
+      setResending(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
+    setVerifiedBanner(false);
     setSubmitting(true);
 
     try {
@@ -62,15 +123,31 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           method: 'POST',
           body: JSON.stringify({ email, password }),
         });
+        setPendingVerifyEmail(null);
         setSessionToken(res.token);
         onAuthenticated(res.user);
       } else if (mode === 'register') {
-        const res = await apiRequest<{ user: User; token: string }>('/api/auth/register', {
+        const res = await apiRequest<{
+          user: User;
+          token?: string;
+          requiresVerification?: boolean;
+          message?: string;
+        }>('/api/auth/register', {
           method: 'POST',
           body: JSON.stringify({ name, email, password }),
         });
-        setSessionToken(res.token);
-        onAuthenticated(res.user);
+        if (res.requiresVerification || !res.token) {
+          setPendingVerifyEmail(res.user.email || email.trim());
+          setNotice(
+            res.message ||
+              'Account created! Please check your email and click the verification link before signing in.'
+          );
+          setPassword('');
+          setMode('login');
+        } else {
+          setSessionToken(res.token);
+          onAuthenticated(res.user);
+        }
       } else if (mode === 'forgot') {
         const res = await apiRequest<{ message: string }>('/api/auth/forgot-password', {
           method: 'POST',
@@ -88,6 +165,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         setMode('login');
       }
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'EMAIL_NOT_VERIFIED') {
+        setPendingVerifyEmail(email.trim());
+      }
       setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
     } finally {
       setSubmitting(false);
@@ -139,14 +219,20 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               </div>
             </div>
             <div className="rental-shelf-plank -mx-2" aria-hidden="true" />
-            <div className="mt-4 flex items-center gap-2 text-xs text-[#8f8576] font-mono tabular-nums">
+            <div className="mt-4 flex flex-wrap items-center gap-2 text-xs text-[#8f8576] font-mono tabular-nums">
               <span>Build v{bootstrap.version}</span>
               <span aria-hidden="true">·</span>
               <span>{bootstrap.storageDriver === 'mysql' ? 'MySQL Ready' : 'Preview Store'}</span>
               {bootstrap.smtpConfigured && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span>Email Recovery Ready</span>
+                  <span>Email Ready</span>
+                </>
+              )}
+              {bootstrap.emailVerificationRequired && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>Verification Required</span>
                 </>
               )}
             </div>
@@ -161,6 +247,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               onClick={() => {
                 setError(null);
                 setNotice(null);
+                setVerifiedBanner(false);
                 setMode('login');
               }}
               className="mb-5 self-start inline-flex items-center gap-1.5 text-xs font-medium text-[#b8ae9e] hover:text-[#f4efe6] transition-colors"
@@ -181,21 +268,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             {mode === 'setup' &&
               'First-run setup: register the primary administrator account to unlock Director and starter shelves.'}
             {mode === 'login' && 'Access your personal watchlists, shared shelves, and recommendations.'}
-            {mode === 'register' && 'Join your household or movie club library with your own watchlist.'}
+            {mode === 'register' &&
+              (bootstrap.emailVerificationRequired
+                ? 'Join your household library. We will email a link to verify your address.'
+                : 'Join your household or movie club library with your own watchlist.')}
             {mode === 'forgot' && 'Enter your email address and we will send a recovery link.'}
             {mode === 'reset' && 'Set a new password of at least 6 characters for your account.'}
           </p>
 
           {error && (
-            <div className="mt-5 rounded-lg border border-[#b94444]/40 bg-[#9f2b2b]/15 px-4 py-3 text-sm text-[#f7b2b2]">
-              {error}
+            <div className="mt-5 rounded-lg border border-[#b94444]/40 bg-[#9f2b2b]/15 px-4 py-3 text-sm text-[#f7b2b2] space-y-2.5">
+              <div>{error}</div>
+              {pendingVerifyEmail && (
+                <button
+                  type="button"
+                  disabled={resending}
+                  onClick={() => void handleResendVerification()}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#f0c888] hover:text-[#f4efe6] underline underline-offset-4 disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {resending ? 'Sending link…' : `Resend verification email to ${pendingVerifyEmail}`}
+                </button>
+              )}
             </div>
           )}
 
           {notice && (
-            <div className="mt-5 rounded-lg border border-[#d4943a]/35 bg-[#d4943a]/12 px-4 py-3 text-sm text-[#f0c888] flex items-start gap-2.5">
-              <MailCheck className="w-4 h-4 mt-0.5 shrink-0" />
-              <span>{notice}</span>
+            <div
+              className={`mt-5 rounded-lg px-4 py-3 text-sm space-y-2 ${
+                verifiedBanner
+                  ? 'border border-[#5c8d67]/45 bg-[#26422c]/35 text-[#cdebd3]'
+                  : 'border border-[#d4943a]/35 bg-[#d4943a]/12 text-[#f0c888]'
+              }`}
+            >
+              <div className="flex items-start gap-2.5">
+                {verifiedBanner ? (
+                  <CheckCircle2 className="w-4 h-4 mt-0.5 shrink-0" />
+                ) : (
+                  <MailCheck className="w-4 h-4 mt-0.5 shrink-0" />
+                )}
+                <span>{notice}</span>
+              </div>
+              {pendingVerifyEmail && !verifiedBanner && !error && (
+                <button
+                  type="button"
+                  disabled={resending}
+                  onClick={() => void handleResendVerification()}
+                  className="ml-6 inline-flex items-center gap-1.5 text-xs font-semibold text-[#f4efe6] hover:text-[#f0c888] underline underline-offset-4 disabled:opacity-60"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  {resending ? 'Sending link…' : 'Resend verification email'}
+                </button>
+              )}
             </div>
           )}
 
@@ -312,6 +436,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onClick={() => {
                   setError(null);
                   setNotice(null);
+                  setVerifiedBanner(false);
                   setMode('forgot');
                 }}
                 className="hover:text-[#e3a84f] underline underline-offset-4 transition-colors"
@@ -323,6 +448,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onClick={() => {
                   setError(null);
                   setNotice(null);
+                  setVerifiedBanner(false);
                   setMode('register');
                 }}
                 className="hover:text-[#e3a84f] underline underline-offset-4 transition-colors"

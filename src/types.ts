@@ -5,6 +5,8 @@ export interface User {
   email: string;
   name: string;
   role: UserRole;
+  emailVerified: boolean;
+  emailVerifiedAt: string | null;
   createdAt: string;
 }
 
@@ -13,6 +15,7 @@ export interface BootstrapInfo {
   needsSetup: boolean;
   requiresSetupKey: boolean;
   smtpConfigured: boolean;
+  emailVerificationRequired: boolean;
   adminVpnEnforced: boolean;
   adminVpnAllowed: boolean;
   storageDriver: 'mysql' | 'memory';
@@ -136,6 +139,7 @@ export interface AdminOverview {
   storageDriver: 'mysql' | 'memory';
   mysqlConfigured: boolean;
   smtpConfigured: boolean;
+  emailVerificationRequired: boolean;
   adminVpnEnforced: boolean;
   clientIp: string;
   allowedCidrs: string[];
