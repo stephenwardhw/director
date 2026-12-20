@@ -27,6 +27,11 @@ import { DirectorIcon } from './components/DirectorIcon';
 import { ListsAndGroupsPanel } from './components/ListsAndGroupsPanel';
 import { MovieDetailModal } from './components/MovieDetailModal';
 import { MovieShelfCard } from './components/MovieShelfCard';
+import {
+  PAGE_SIZE_OPTIONS,
+  PaginationBar,
+  type PageSizeOption,
+} from './components/PaginationBar';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { RecommendationsPanel } from './components/RecommendationsPanel';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
@@ -110,6 +115,20 @@ export default function App() {
   const [selectedListId, setSelectedListId] = useState<number | 'all'>('all');
   const [watchFilter, setWatchFilter] = useState<WatchFilter>('all');
   const [viewMode, setViewMode] = useState<'shelf' | 'list'>('shelf');
+  const [pageSize, setPageSize] = useState<PageSizeOption>(() => {
+    try {
+      const saved = window.localStorage.getItem('director.pageSize');
+      if (saved === 'all') return 'all';
+      const num = Number(saved);
+      if (num === 25 || num === 50 || num === 100 || num === 250 || num === 1000) return num;
+    } catch {
+      // Ignore storage access errors
+    }
+    return 25;
+  });
+  const [lastNumericPageSize, setLastNumericPageSize] = useState<Exclude<PageSizeOption, 'all'>>(25);
+  const [shelfPages, setShelfPages] = useState<Record<number, number>>({});
+  const [listViewPage, setListViewPage] = useState(1);
 
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addModalMode, setAddModalMode] = useState<'manual' | 'link' | 'barcode'>('manual');
@@ -305,6 +324,33 @@ export default function App() {
       return true;
     });
   }, [movies, selectedListId, watchFilter, searchQuery]);
+
+  const handlePageSizeChange = (next: PageSizeOption) => {
+    setPageSize(next);
+    if (next !== 'all') {
+      setLastNumericPageSize(next);
+    }
+    try {
+      window.localStorage.setItem('director.pageSize', String(next));
+    } catch {
+      // Ignore storage errors
+    }
+    setShelfPages({});
+    setListViewPage(1);
+  };
+
+  useEffect(() => {
+    setShelfPages({});
+    setListViewPage(1);
+  }, [searchQuery, watchFilter, ownershipFilter, selectedListId]);
+
+  const paginatedListViewMovies = useMemo(() => {
+    if (pageSize === 'all') return filteredMovies;
+    const totalPages = Math.max(1, Math.ceil(filteredMovies.length / pageSize));
+    const safePage = Math.min(Math.max(1, listViewPage), totalPages);
+    const start = (safePage - 1) * pageSize;
+    return filteredMovies.slice(start, start + pageSize);
+  }, [filteredMovies, pageSize, listViewPage]);
 
   if (!bootstrap || checkingSession) {
     return (
@@ -543,6 +589,38 @@ export default function App() {
                     <option value="watched">Watched</option>
                   </select>
 
+                  {/* Page size selector */}
+                  <select
+                    aria-label="Movies per page"
+                    value={String(pageSize)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      handlePageSizeChange(val === 'all' ? 'all' : (Number(val) as PageSizeOption));
+                    }}
+                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs font-mono text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                  >
+                    {PAGE_SIZE_OPTIONS.map((opt) => (
+                      <option key={String(opt)} value={String(opt)}>
+                        {opt === 'all' ? 'All movies' : `${opt} / page`}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* View All / Paginate toggle */}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handlePageSizeChange(pageSize === 'all' ? lastNumericPageSize : 'all')
+                    }
+                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                      pageSize === 'all'
+                        ? 'bg-[#2e241b] border-[#d4943a]/60 text-[#f0c078]'
+                        : 'bg-[#1a1613] border-[#f4efe6]/12 text-[#d8cfc0] hover:bg-[#2a221c] hover:text-[#f4efe6]'
+                    }`}
+                  >
+                    {pageSize === 'all' ? `Paginate (${lastNumericPageSize})` : 'View All'}
+                  </button>
+
                   {/* View mode toggle */}
                   <div className="inline-flex items-center p-1 rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
                     <button
@@ -640,7 +718,20 @@ export default function App() {
               <div className="space-y-14">
                 {filteredLists.map((list) => {
                   const shelfMovies = filteredMovies.filter((m) => m.listId === list.id);
-                  const rows = chunkArray(shelfMovies, shelfCols);
+                  const totalShelfPages =
+                    pageSize === 'all' ? 1 : Math.max(1, Math.ceil(shelfMovies.length / pageSize));
+                  const currentShelfPage = Math.min(
+                    Math.max(1, shelfPages[list.id] || 1),
+                    totalShelfPages
+                  );
+                  const visibleShelfMovies =
+                    pageSize === 'all'
+                      ? shelfMovies
+                      : shelfMovies.slice(
+                          (currentShelfPage - 1) * pageSize,
+                          currentShelfPage * pageSize
+                        );
+                  const rows = chunkArray(visibleShelfMovies, shelfCols);
 
                   return (
                     <section key={list.id} className="space-y-6">
@@ -676,7 +767,10 @@ export default function App() {
                           )}
                         </div>
                         <div className="text-xs font-mono tabular-nums text-[#a59b8b]">
-                          {shelfMovies.length} shown · {list.watchedCount}/{list.movieCount} watched
+                          {pageSize !== 'all' && shelfMovies.length > visibleShelfMovies.length
+                            ? `${visibleShelfMovies.length} of ${shelfMovies.length}`
+                            : shelfMovies.length}{' '}
+                          shown · {list.watchedCount}/{list.movieCount} watched
                         </div>
                       </div>
 
@@ -717,6 +811,16 @@ export default function App() {
                               />
                             </div>
                           ))}
+                          <PaginationBar
+                            totalItems={shelfMovies.length}
+                            currentPage={currentShelfPage}
+                            pageSize={pageSize}
+                            isSharedShelf={list.isSharedWithMe}
+                            onPageChange={(page) =>
+                              setShelfPages((prev) => ({ ...prev, [list.id]: page }))
+                            }
+                            onViewAll={() => handlePageSizeChange('all')}
+                          />
                         </div>
                       )}
                     </section>
@@ -725,104 +829,113 @@ export default function App() {
               </div>
             ) : (
               /* Compact Catalog List View */
-              <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
-                <table className="w-full text-sm text-left">
-                  <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
-                    <tr>
-                      <th className="py-3 px-4 font-medium w-12">Seen</th>
-                      <th className="py-3 px-4 font-medium">Title</th>
-                      <th className="py-3 px-4 font-medium hidden sm:table-cell">Shelf</th>
-                      <th className="py-3 px-4 font-medium hidden md:table-cell">Platform / Location</th>
-                      <th className="py-3 px-4 font-medium text-right">Rating</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#f4efe6]/8">
-                    {filteredMovies.map((m) => {
-                      const platLink = safeExternalUrl(m.platformUrl);
-                      const isShared = lists.find((l) => l.id === m.listId)?.isSharedWithMe;
-                      return (
-                        <tr
-                          key={m.id}
-                          onClick={() => setDetailMovie(m)}
-                          className="hover:bg-[#241e19] cursor-pointer transition-colors"
-                        >
-                          <td className="py-2.5 px-4">
-                            <button
-                              type="button"
-                              aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                void handleToggleWatched(m);
-                              }}
-                              className={`w-6 h-6 rounded border flex items-center justify-center ${
-                                m.watched
-                                  ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
-                                  : 'border-[#f4efe6]/40 text-transparent'
-                              }`}
-                            >
-                              <Check className="w-3.5 h-3.5 stroke-[3]" />
-                            </button>
-                          </td>
-                          <td className="py-2.5 px-4">
-                            <div className="font-semibold text-[#f4efe6]">
-                              {m.title}
-                              {m.year && (
-                                <span className="ml-2 text-xs font-mono font-normal text-[#8f8576] tabular-nums">
-                                  {m.year}
+              <div className="space-y-4">
+                <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
+                  <table className="w-full text-sm text-left">
+                    <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
+                      <tr>
+                        <th className="py-3 px-4 font-medium w-12">Seen</th>
+                        <th className="py-3 px-4 font-medium">Title</th>
+                        <th className="py-3 px-4 font-medium hidden sm:table-cell">Shelf</th>
+                        <th className="py-3 px-4 font-medium hidden md:table-cell">Platform / Location</th>
+                        <th className="py-3 px-4 font-medium text-right">Rating</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#f4efe6]/8">
+                      {paginatedListViewMovies.map((m) => {
+                        const platLink = safeExternalUrl(m.platformUrl);
+                        const isShared = lists.find((l) => l.id === m.listId)?.isSharedWithMe;
+                        return (
+                          <tr
+                            key={m.id}
+                            onClick={() => setDetailMovie(m)}
+                            className="hover:bg-[#241e19] cursor-pointer transition-colors"
+                          >
+                            <td className="py-2.5 px-4">
+                              <button
+                                type="button"
+                                aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggleWatched(m);
+                                }}
+                                className={`w-6 h-6 rounded border flex items-center justify-center ${
+                                  m.watched
+                                    ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                                    : 'border-[#f4efe6]/40 text-transparent'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5 stroke-[3]" />
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-[#f4efe6]">
+                                {m.title}
+                                {m.year && (
+                                  <span className="ml-2 text-xs font-mono font-normal text-[#8f8576] tabular-nums">
+                                    {m.year}
+                                  </span>
+                                )}
+                              </div>
+                            </td>
+                            <td className={`py-2.5 px-4 hidden sm:table-cell text-xs ${isShared ? 'text-[#8ad0d0]' : 'text-[#b8ae9e]'}`}>
+                              {m.listName}{isShared ? ' · Shared' : ''}
+                            </td>
+                            <td className="py-2.5 px-4 hidden md:table-cell text-xs text-[#d8cfc0]">
+                              <div className="inline-flex items-center gap-1.5">
+                                {m.platformType === 'physical' ? (
+                                  <Disc3 className="w-3.5 h-3.5 text-[#c9b79c]" />
+                                ) : (
+                                  <Tv className="w-3.5 h-3.5 text-[#d4943a]" />
+                                )}
+                                <span>{m.platformName}</span>
+                                {m.physicalLocation && (
+                                  <span className="text-[#8f8576]">· {m.physicalLocation}</span>
+                                )}
+                                {platLink && (
+                                  <a
+                                    href={platLink}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    aria-label={`Open ${m.title} on ${m.platformName}`}
+                                    className="text-[#f0c078] hover:underline"
+                                  >
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-[#f0c078]">
+                              {m.avgRating !== null ? (
+                                <span className="inline-flex items-center gap-1 justify-end">
+                                  <Star className="w-3 h-3 fill-[#f0c078]" />
+                                  {m.avgRating.toFixed(1)}
                                 </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className={`py-2.5 px-4 hidden sm:table-cell text-xs ${isShared ? 'text-[#8ad0d0]' : 'text-[#b8ae9e]'}`}>
-                            {m.listName}{isShared ? ' · Shared' : ''}
-                          </td>
-                          <td className="py-2.5 px-4 hidden md:table-cell text-xs text-[#d8cfc0]">
-                            <div className="inline-flex items-center gap-1.5">
-                              {m.platformType === 'physical' ? (
-                                <Disc3 className="w-3.5 h-3.5 text-[#c9b79c]" />
                               ) : (
-                                <Tv className="w-3.5 h-3.5 text-[#d4943a]" />
+                                '—'
                               )}
-                              <span>{m.platformName}</span>
-                              {m.physicalLocation && (
-                                <span className="text-[#8f8576]">· {m.physicalLocation}</span>
-                              )}
-                              {platLink && (
-                                <a
-                                  href={platLink}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(e) => e.stopPropagation()}
-                                  aria-label={`Open ${m.title} on ${m.platformName}`}
-                                  className="text-[#f0c078] hover:underline"
-                                >
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                          </td>
-                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-[#f0c078]">
-                            {m.avgRating !== null ? (
-                              <span className="inline-flex items-center gap-1 justify-end">
-                                <Star className="w-3 h-3 fill-[#f0c078]" />
-                                {m.avgRating.toFixed(1)}
-                              </span>
-                            ) : (
-                              '—'
-                            )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                      {filteredMovies.length === 0 && (
+                        <tr>
+                          <td colSpan={5} className="py-10 text-center text-sm text-[#8f8576]">
+                            No movies match your current filters.
                           </td>
                         </tr>
-                      );
-                    })}
-                    {filteredMovies.length === 0 && (
-                      <tr>
-                        <td colSpan={5} className="py-10 text-center text-sm text-[#8f8576]">
-                          No movies match your current filters.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                <PaginationBar
+                  totalItems={filteredMovies.length}
+                  currentPage={listViewPage}
+                  pageSize={pageSize}
+                  onPageChange={(page) => setListViewPage(page)}
+                  onViewAll={() => handlePageSizeChange('all')}
+                />
               </div>
             )}
           </div>
