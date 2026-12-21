@@ -6,6 +6,9 @@ import type { Movie } from '../types';
 interface MovieShelfCardProps {
   movie: Movie;
   isSharedShelf?: boolean;
+  selectMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (movie: Movie) => void;
   onOpen: (movie: Movie) => void;
   onToggleWatched: (movie: Movie) => void;
 }
@@ -20,6 +23,9 @@ const SLEEVE_GRADIENTS = [
 export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
   movie,
   isSharedShelf = false,
+  selectMode = false,
+  selected = false,
+  onToggleSelect,
   onOpen,
   onToggleWatched,
 }) => {
@@ -35,15 +41,20 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
       <div
         role="button"
         tabIndex={0}
-        onClick={() => onOpen(movie)}
+        onClick={() => (selectMode && onToggleSelect ? onToggleSelect(movie) : onOpen(movie))}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            onOpen(movie);
+            if (selectMode && onToggleSelect) onToggleSelect(movie);
+            else onOpen(movie);
           }
         }}
-        className={`relative aspect-[2/3] w-full rounded-[3px] overflow-hidden cursor-pointer movie-case border ${
-          isSharedShelf ? 'border-[#5ea3a3]/25' : 'border-[#f4efe6]/12'
+        className={`relative aspect-[2/3] w-full rounded-[3px] overflow-hidden cursor-pointer movie-case border transition-all ${
+          selected
+            ? 'border-[#d4943a] ring-2 ring-[#d4943a]/70'
+            : isSharedShelf
+              ? 'border-[#5ea3a3]/25'
+              : 'border-[#f4efe6]/12'
         } bg-[#1c1815]`}
       >
         {showFallback ? (
@@ -80,16 +91,45 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
         {/* Subtle bottom scrim when watched or rated */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/90 via-black/45 to-transparent" />
 
+        {/* Top-left bulk selection checkbox when select mode is active */}
+        {selectMode && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleSelect?.(movie);
+            }}
+            aria-label={selected ? `Deselect ${movie.title}` : `Select ${movie.title}`}
+            className="absolute top-0 left-0 min-w-[40px] min-h-[40px] flex items-start justify-start p-2 z-10 focus-visible:outline-offset-[-2px]"
+          >
+            <span
+              className={`w-6 h-6 rounded border-2 flex items-center justify-center transition-colors shadow-md ${
+                selected
+                  ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                  : 'bg-black/75 border-[#f4efe6]/70 text-transparent hover:border-[#d4943a]'
+              }`}
+            >
+              <Check className="w-3.5 h-3.5 stroke-[3]" />
+            </span>
+          </button>
+        )}
+
         {/* Top-right accessible watched checkbox (40px touch hitbox) */}
         <button
           type="button"
           onClick={(e) => {
             e.stopPropagation();
+            if (selectMode && onToggleSelect) {
+              onToggleSelect(movie);
+              return;
+            }
             onToggleWatched(movie);
           }}
           aria-label={movie.watched ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`}
           title={movie.watched ? 'Watched — click to mark unwatched' : 'Mark as watched'}
-          className="absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px]"
+          className={`absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px] ${
+            selectMode ? 'opacity-40 pointer-events-none' : ''
+          }`}
         >
           <span
             className={`w-6 h-6 rounded border flex items-center justify-center transition-colors shadow-md ${
@@ -120,7 +160,7 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
       <div className="mt-2.5 px-0.5">
         <button
           type="button"
-          onClick={() => onOpen(movie)}
+          onClick={() => (selectMode && onToggleSelect ? onToggleSelect(movie) : onOpen(movie))}
           className="text-left w-full text-sm font-semibold leading-snug text-[#f4efe6] hover:text-[#e3a84f] transition-colors truncate block"
         >
           {movie.title}

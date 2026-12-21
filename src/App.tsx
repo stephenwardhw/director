@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
+  CheckSquare,
   Disc3,
   ExternalLink,
   Film,
@@ -17,14 +18,17 @@ import {
   Shield,
   Sparkles,
   Star,
+  Trash2,
   Tv,
   Upload,
   Users,
   WifiOff,
+  X,
 } from 'lucide-react';
 import { AddMovieModal } from './components/AddMovieModal';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen } from './components/AuthScreen';
+import { ConfirmDialog } from './components/ConfirmDialog';
 import { CsvImportModal } from './components/CsvImportModal';
 import { DirectorIcon } from './components/DirectorIcon';
 import { ListsAndGroupsPanel } from './components/ListsAndGroupsPanel';
@@ -138,6 +142,12 @@ export default function App() {
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
+
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedMovieIds, setSelectedMovieIds] = useState<Set<number>>(new Set());
+  const [bulkPlatformId, setBulkPlatformId] = useState<string>('');
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -259,6 +269,9 @@ export default function App() {
     setActiveTab('shelves');
     setLists([]);
     setMovies([]);
+    setSelectMode(false);
+    setSelectedMovieIds(new Set());
+    setBulkPlatformId('');
   };
 
   const handleToggleWatched = async (movie: Movie) => {
@@ -302,6 +315,105 @@ export default function App() {
     setEditingMovie(null);
     setAddModalMode(mode);
     setAddModalOpen(true);
+  };
+
+  const toggleMovieSelected = (movieId: number) => {
+    setSelectedMovieIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(movieId)) next.delete(movieId);
+      else next.add(movieId);
+      return next;
+    });
+  };
+
+  const setMultipleSelected = (ids: number[], shouldSelect: boolean) => {
+    setSelectedMovieIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (shouldSelect) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  const exitSelectMode = () => {
+    setSelectMode(false);
+    setSelectedMovieIds(new Set());
+    setBulkPlatformId('');
+    setBulkDeleteConfirmOpen(false);
+  };
+
+  const handleBulkPlatformChange = async () => {
+    const ids = Array.from(selectedMovieIds);
+    if (ids.length === 0 || bulkPlatformId === '') return;
+    setBulkBusy(true);
+    setDataNotice(null);
+    try {
+      const targetPlatformId = bulkPlatformId === 'none' ? null : Number(bulkPlatformId);
+      const res = await apiRequest<{ updated: number; failed: number }>(
+        '/api/movies/bulk-platform',
+        {
+          method: 'POST',
+          body: JSON.stringify({ movieIds: ids, platformId: targetPlatformId }),
+        }
+      );
+      await loadLibrary(false);
+      exitSelectMode();
+      const platName =
+        targetPlatformId === null
+          ? 'Unassigned'
+          : platforms.find((p) => p.id === targetPlatformId)?.name || 'selected platform';
+      setDataNotice(
+        `Updated platform to "${platName}" for ${res.updated} ${res.updated === 1 ? 'movie' : 'movies'}${
+          res.failed > 0 ? ` (${res.failed} skipped)` : ''
+        }.`
+      );
+      window.setTimeout(() => setDataNotice(null), 4000);
+    } catch (err) {
+      setDataNotice(
+        err instanceof ApiError ? err.message : 'Unable to update platform for selected movies.'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkDeleteConfirm = async () => {
+    const ids = Array.from(selectedMovieIds);
+    if (ids.length === 0) {
+      setBulkDeleteConfirmOpen(false);
+      return;
+    }
+    setBulkBusy(true);
+    setDataNotice(null);
+    try {
+      const res = await apiRequest<{ deleted: number; deletedIds: number[]; failed: number }>(
+        '/api/movies/bulk-delete',
+        {
+          method: 'POST',
+          body: JSON.stringify({ movieIds: ids }),
+        }
+      );
+      const removed = new Set(res.deletedIds);
+      setMovies((prev) => prev.filter((m) => !removed.has(m.id)));
+      setBulkDeleteConfirmOpen(false);
+      exitSelectMode();
+      await loadLibrary(false);
+      setDataNotice(
+        `Deleted ${res.deleted} ${res.deleted === 1 ? 'movie' : 'movies'}${
+          res.failed > 0 ? ` (${res.failed} could not be deleted — permission denied or missing)` : ''
+        }.`
+      );
+      window.setTimeout(() => setDataNotice(null), 4500);
+    } catch (err) {
+      setBulkDeleteConfirmOpen(false);
+      setDataNotice(
+        err instanceof ApiError ? err.message : 'Unable to delete selected movies.'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const pendingRecsCount = recommendations.incoming.filter((r) => r.status === 'pending').length;
@@ -634,6 +746,21 @@ export default function App() {
                     {pageSize === 'all' ? `Paginate (${lastNumericPageSize})` : 'View All'}
                   </button>
 
+                  {/* Bulk select toggle */}
+                  <button
+                    type="button"
+                    disabled={filteredMovies.length === 0 && !selectMode}
+                    onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
+                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                      selectMode
+                        ? 'bg-[#2e241b] border-[#d4943a]/70 text-[#f0c078]'
+                        : 'bg-[#1a1613] border-[#f4efe6]/12 text-[#d8cfc0] hover:bg-[#2a221c] hover:text-[#f4efe6]'
+                    }`}
+                  >
+                    <CheckSquare className="w-3.5 h-3.5" />
+                    {selectMode ? 'Done' : 'Select'}
+                  </button>
+
                   {/* View mode toggle */}
                   <div className="inline-flex items-center p-1 rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
                     <button
@@ -659,6 +786,85 @@ export default function App() {
                   </div>
                 </div>
               </div>
+
+              {/* Bulk Actions Bar */}
+              {selectMode && (
+                <div className="rounded-xl bg-[#1f1a16] border border-[#d4943a]/40 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                    <span className="font-mono tabular-nums font-semibold text-[#f0c078]">
+                      {selectedMovieIds.size} selected
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMultipleSelected(
+                          filteredMovies.slice(0, 500).map((m) => m.id),
+                          true
+                        )
+                      }
+                      className="text-[#d8cfc0] hover:text-[#f4efe6] underline underline-offset-2 whitespace-nowrap"
+                    >
+                      Select filtered ({Math.min(filteredMovies.length, 500)})
+                    </button>
+                    {selectedMovieIds.size > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedMovieIds(new Set())}
+                        className="text-[#a59b8b] hover:text-[#f4efe6] underline underline-offset-2 whitespace-nowrap"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    {filteredMovies.length > 500 && (
+                      <span className="text-[#8f8576]">(max 500 per action)</span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label="Choose platform for selected movies"
+                      value={bulkPlatformId}
+                      disabled={bulkBusy || selectedMovieIds.size === 0}
+                      onChange={(e) => setBulkPlatformId(e.target.value)}
+                      className="min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                    >
+                      <option value="">Change platform…</option>
+                      <option value="none">Unassigned (no platform)</option>
+                      {platforms.map((p) => (
+                        <option key={p.id} value={String(p.id)}>
+                          {p.name} ({p.type})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={bulkBusy || selectedMovieIds.size === 0 || bulkPlatformId === ''}
+                      onClick={() => void handleBulkPlatformChange()}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {bulkBusy ? 'Working…' : 'Set Platform'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy || selectedMovieIds.size === 0}
+                      onClick={() => setBulkDeleteConfirmOpen(true)}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#a62d2d] text-white text-xs font-semibold hover:bg-[#be3737] disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete Selected
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy}
+                      onClick={exitSelectMode}
+                      aria-label="Exit bulk selection mode"
+                      className="min-h-[38px] min-w-[38px] rounded-lg bg-[#2a231d] text-[#d8cfc0] hover:bg-[#3a2f26] flex items-center justify-center"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
 
             {/* Shelf Filter Chips (interactive jump buttons) */}
@@ -779,11 +985,26 @@ export default function App() {
                             <p className="mt-1 text-sm text-[#a59b8b]">{list.description}</p>
                           )}
                         </div>
-                        <div className="text-xs font-mono tabular-nums text-[#a59b8b]">
-                          {pageSize !== 'all' && shelfMovies.length > visibleShelfMovies.length
-                            ? `${visibleShelfMovies.length} of ${shelfMovies.length}`
-                            : shelfMovies.length}{' '}
-                          shown · {list.watchedCount}/{list.movieCount} watched
+                        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#a59b8b]">
+                          {selectMode && visibleShelfMovies.length > 0 && (() => {
+                            const visibleIds = visibleShelfMovies.map((m) => m.id);
+                            const allSelected = visibleIds.every((id) => selectedMovieIds.has(id));
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setMultipleSelected(visibleIds, !allSelected)}
+                                className="font-sans text-[#f0c078] hover:text-[#f4efe6] underline underline-offset-2 whitespace-nowrap"
+                              >
+                                {allSelected ? 'Clear shelf' : 'Select shelf'}
+                              </button>
+                            );
+                          })()}
+                          <span>
+                            {pageSize !== 'all' && shelfMovies.length > visibleShelfMovies.length
+                              ? `${visibleShelfMovies.length} of ${shelfMovies.length}`
+                              : shelfMovies.length}{' '}
+                            shown · {list.watchedCount}/{list.movieCount} watched
+                          </span>
                         </div>
                       </div>
 
@@ -811,6 +1032,9 @@ export default function App() {
                                     key={movie.id}
                                     movie={movie}
                                     isSharedShelf={list.isSharedWithMe}
+                                    selectMode={selectMode}
+                                    selected={selectedMovieIds.has(movie.id)}
+                                    onToggleSelect={(m) => toggleMovieSelected(m.id)}
                                     onOpen={(m) => setDetailMovie(m)}
                                     onToggleWatched={(m) => void handleToggleWatched(m)}
                                   />
@@ -847,6 +1071,29 @@ export default function App() {
                   <table className="w-full text-sm text-left">
                     <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
                       <tr>
+                        {selectMode && (
+                          <th className="py-3 px-4 font-medium w-12">
+                            {(() => {
+                              const pageIds = paginatedListViewMovies.map((m) => m.id);
+                              const allChecked =
+                                pageIds.length > 0 && pageIds.every((id) => selectedMovieIds.has(id));
+                              return (
+                                <button
+                                  type="button"
+                                  aria-label={allChecked ? 'Deselect visible movies' : 'Select visible movies'}
+                                  onClick={() => setMultipleSelected(pageIds, !allChecked)}
+                                  className={`w-6 h-6 rounded border flex items-center justify-center ${
+                                    allChecked
+                                      ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                                      : 'border-[#f4efe6]/40 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                </button>
+                              );
+                            })()}
+                          </th>
+                        )}
                         <th className="py-3 px-4 font-medium w-12">Seen</th>
                         <th className="py-3 px-4 font-medium">Title</th>
                         <th className="py-3 px-4 font-medium hidden sm:table-cell">Shelf</th>
@@ -858,12 +1105,34 @@ export default function App() {
                       {paginatedListViewMovies.map((m) => {
                         const platLink = safeExternalUrl(m.platformUrl);
                         const isShared = lists.find((l) => l.id === m.listId)?.isSharedWithMe;
+                        const isSelected = selectedMovieIds.has(m.id);
                         return (
                           <tr
                             key={m.id}
-                            onClick={() => setDetailMovie(m)}
-                            className="hover:bg-[#241e19] cursor-pointer transition-colors"
+                            onClick={() => (selectMode ? toggleMovieSelected(m.id) : setDetailMovie(m))}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? 'bg-[#2a2117]' : 'hover:bg-[#241e19]'
+                            }`}
                           >
+                            {selectMode && (
+                              <td className="py-2.5 px-4">
+                                <button
+                                  type="button"
+                                  aria-label={isSelected ? `Deselect ${m.title}` : `Select ${m.title}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleMovieSelected(m.id);
+                                  }}
+                                  className={`w-6 h-6 rounded border-2 flex items-center justify-center ${
+                                    isSelected
+                                      ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                                      : 'border-[#f4efe6]/45 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                </button>
+                              </td>
+                            )}
                             <td className="py-2.5 px-4">
                               <button
                                 type="button"
@@ -936,7 +1205,7 @@ export default function App() {
                       })}
                       {filteredMovies.length === 0 && (
                         <tr>
-                          <td colSpan={5} className="py-10 text-center text-sm text-[#8f8576]">
+                          <td colSpan={selectMode ? 6 : 5} className="py-10 text-center text-sm text-[#8f8576]">
                             No movies match your current filters.
                           </td>
                         </tr>
@@ -1112,6 +1381,12 @@ export default function App() {
         onToggleWatched={(m) => void handleToggleWatched(m)}
         onDeleted={(deletedId) => {
           setMovies((prev) => prev.filter((m) => m.id !== deletedId));
+          setSelectedMovieIds((prev) => {
+            if (!prev.has(deletedId)) return prev;
+            const next = new Set(prev);
+            next.delete(deletedId);
+            return next;
+          });
           void loadLibrary(false);
         }}
         onReviewChanged={(movieId, avgRating, reviewCount) => {
@@ -1132,6 +1407,18 @@ export default function App() {
         defaultListId={selectedListId === 'all' ? lists[0]?.id : selectedListId}
         onClose={() => setCsvModalOpen(false)}
         onImported={() => loadLibrary(false)}
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteConfirmOpen}
+        title={`Delete ${selectedMovieIds.size} ${selectedMovieIds.size === 1 ? 'movie' : 'movies'}?`}
+        description="Selected movies and their ratings will be permanently removed from your shelves. Movies you do not have permission to delete will be skipped."
+        confirmLabel={`Delete ${selectedMovieIds.size}`}
+        busy={bulkBusy}
+        onConfirm={() => void handleBulkDeleteConfirm()}
+        onCancel={() => {
+          if (!bulkBusy) setBulkDeleteConfirmOpen(false);
+        }}
       />
     </div>
   );

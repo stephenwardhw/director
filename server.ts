@@ -918,6 +918,145 @@ app.delete('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, re
   }
 });
 
+app.post('/api/movies/bulk-delete', authRequired, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const isAdmin = req.user!.role === 'admin';
+  const rawIds = Array.isArray(req.body?.movieIds) ? req.body.movieIds : null;
+  if (!rawIds || rawIds.length === 0) {
+    res.status(400).json({ error: 'Please select at least one movie to delete.' });
+    return;
+  }
+  const movieIds = Array.from(
+    new Set<number>(
+      rawIds
+        .map((v: unknown) => Number(v))
+        .filter((n: number) => Number.isInteger(n) && n > 0)
+    )
+  );
+  if (movieIds.length === 0) {
+    res.status(400).json({ error: 'No valid movie IDs were provided.' });
+    return;
+  }
+  if (movieIds.length > 500) {
+    res.status(400).json({ error: 'Please delete 500 movies or fewer at a time.' });
+    return;
+  }
+
+  try {
+    const deletedIds: number[] = [];
+    let failed = 0;
+
+    for (const movieId of movieIds) {
+      try {
+        const ok = await deleteMovie(userId, movieId, isAdmin);
+        if (ok) deletedIds.push(movieId);
+        else failed++;
+      } catch (itemErr) {
+        failed++;
+        logger.error('Bulk delete failed for movie', itemErr, { movieId, userId, isAdmin });
+      }
+    }
+
+    if (failed > 0) {
+      logger.warn('Bulk movie delete finished with skipped/denied items', {
+        userId,
+        isAdmin,
+        requested: movieIds.length,
+        deleted: deletedIds.length,
+        failed,
+      });
+    } else {
+      logger.info('Bulk movie delete completed', {
+        userId,
+        isAdmin,
+        requested: movieIds.length,
+        deleted: deletedIds.length,
+      });
+    }
+
+    res.json({ deleted: deletedIds.length, deletedIds, failed });
+  } catch (err) {
+    logger.error('Failed bulk movie delete', err, { userId, isAdmin });
+    res.status(500).json({ error: 'Unable to delete selected movies.' });
+  }
+});
+
+app.post('/api/movies/bulk-platform', authRequired, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const rawIds = Array.isArray(req.body?.movieIds) ? req.body.movieIds : null;
+  if (!rawIds || rawIds.length === 0) {
+    res.status(400).json({ error: 'Please select at least one movie to update.' });
+    return;
+  }
+  const movieIds = Array.from(
+    new Set<number>(
+      rawIds
+        .map((v: unknown) => Number(v))
+        .filter((n: number) => Number.isInteger(n) && n > 0)
+    )
+  );
+  if (movieIds.length === 0) {
+    res.status(400).json({ error: 'No valid movie IDs were provided.' });
+    return;
+  }
+  if (movieIds.length > 500) {
+    res.status(400).json({ error: 'Please update 500 movies or fewer at a time.' });
+    return;
+  }
+
+  const rawPlatformId = req.body?.platformId;
+  const platformId =
+    rawPlatformId === null || rawPlatformId === '' || rawPlatformId === undefined
+      ? null
+      : Number(rawPlatformId);
+
+  if (platformId !== null && (!Number.isInteger(platformId) || platformId <= 0)) {
+    res.status(400).json({ error: 'Invalid platform selection.' });
+    return;
+  }
+
+  try {
+    if (platformId !== null) {
+      const platforms = await getAllPlatforms();
+      if (!platforms.some((p) => p.id === platformId)) {
+        res.status(400).json({ error: 'Selected platform was not found.' });
+        return;
+      }
+    }
+
+    const updatedMovies: unknown[] = [];
+    let failed = 0;
+
+    for (const movieId of movieIds) {
+      try {
+        const movie = await updateMovie(userId, movieId, { platformId });
+        if (movie) updatedMovies.push(movie);
+        else failed++;
+      } catch (itemErr) {
+        failed++;
+        logger.error('Bulk platform update failed for movie', itemErr, {
+          movieId,
+          platformId,
+          userId,
+        });
+      }
+    }
+
+    logger.info('Bulk movie platform update completed', {
+      userId,
+      platformId,
+      requested: movieIds.length,
+      updated: updatedMovies.length,
+      failed,
+    });
+
+    res.json({ updated: updatedMovies.length, failed, movies: updatedMovies });
+  } catch (err) {
+    logger.error('Failed bulk movie platform update', err, { userId, platformId });
+    res.status(500).json({ error: 'Unable to update platform for selected movies.' });
+  }
+});
+
 // ---------- REVIEWS ----------
 app.get('/api/movies/:id/reviews', authRequired, async (req: AuthenticatedRequest, res) => {
   const movieId = Number(req.params.id);
