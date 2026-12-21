@@ -1059,6 +1059,69 @@ app.post('/api/movies/bulk-platform', authRequired, async (req: AuthenticatedReq
   }
 });
 
+app.post('/api/movies/bulk-genre', authRequired, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const rawIds = Array.isArray(req.body?.movieIds) ? req.body.movieIds : null;
+  if (!rawIds || rawIds.length === 0) {
+    res.status(400).json({ error: 'Please select at least one movie to update.' });
+    return;
+  }
+  const movieIds = Array.from(
+    new Set<number>(
+      rawIds
+        .map((v: unknown) => Number(v))
+        .filter((n: number) => Number.isInteger(n) && n > 0)
+    )
+  );
+  if (movieIds.length === 0) {
+    res.status(400).json({ error: 'No valid movie IDs were provided.' });
+    return;
+  }
+  if (movieIds.length > 500) {
+    res.status(400).json({ error: 'Please update 500 movies or fewer at a time.' });
+    return;
+  }
+
+  if (typeof req.body?.genre !== 'string') {
+    res.status(400).json({ error: 'A valid genre value is required.' });
+    return;
+  }
+  const genre = req.body.genre.trim().slice(0, 120);
+
+  try {
+    const updatedMovies: unknown[] = [];
+    let failed = 0;
+
+    for (const movieId of movieIds) {
+      try {
+        const movie = await updateMovie(userId, movieId, { genre });
+        if (movie) updatedMovies.push(movie);
+        else failed++;
+      } catch (itemErr) {
+        failed++;
+        logger.error('Bulk genre update failed for movie', itemErr, {
+          movieId,
+          genre,
+          userId,
+        });
+      }
+    }
+
+    logger.info('Bulk movie genre update completed', {
+      userId,
+      genre,
+      requested: movieIds.length,
+      updated: updatedMovies.length,
+      failed,
+    });
+
+    res.json({ updated: updatedMovies.length, failed, movies: updatedMovies });
+  } catch (err) {
+    logger.error('Failed bulk movie genre update', err, { userId, genre });
+    res.status(500).json({ error: 'Unable to update genre for selected movies.' });
+  }
+});
+
 app.post('/api/movies/bulk-posters', authRequired, async (req: AuthenticatedRequest, res) => {
   const userId = req.user!.id;
   const rawIds = Array.isArray(req.body?.movieIds) ? req.body.movieIds : null;

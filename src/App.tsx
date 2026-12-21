@@ -60,6 +60,56 @@ import type {
 type ActiveTab = 'shelves' | 'lists' | 'picks' | 'admin';
 type OwnershipFilter = 'all' | 'mine' | 'shared';
 type WatchFilter = 'all' | 'unwatched' | 'watched';
+type SortOption =
+  | 'default'
+  | 'title-asc'
+  | 'title-desc'
+  | 'year-desc'
+  | 'year-asc'
+  | 'rating-desc'
+  | 'rating-asc'
+  | 'genre-asc'
+  | 'platform-asc'
+  | 'runtime-desc';
+
+const SORT_OPTIONS: ReadonlyArray<{ id: SortOption; label: string }> = [
+  { id: 'default', label: 'Sort: Added' },
+  { id: 'title-asc', label: 'Title (A–Z)' },
+  { id: 'title-desc', label: 'Title (Z–A)' },
+  { id: 'year-desc', label: 'Year (Newest)' },
+  { id: 'year-asc', label: 'Year (Oldest)' },
+  { id: 'rating-desc', label: 'Rating (High–Low)' },
+  { id: 'rating-asc', label: 'Rating (Low–High)' },
+  { id: 'genre-asc', label: 'Genre (A–Z)' },
+  { id: 'platform-asc', label: 'Platform (A–Z)' },
+  { id: 'runtime-desc', label: 'Runtime (Longest)' },
+];
+
+const STANDARD_GENRES = [
+  'Action',
+  'Adventure',
+  'Animation',
+  'Comedy',
+  'Crime',
+  'Documentary',
+  'Drama',
+  'Family',
+  'Fantasy',
+  'Film Noir',
+  'History',
+  'Horror',
+  'Musical',
+  'Mystery',
+  'Romance',
+  'Sci-Fi',
+  'Thriller',
+  'War',
+  'Western',
+];
+
+function sortTitleKey(title: string): string {
+  return title.trim().replace(/^(the|a|an)\s+/i, '').toLowerCase();
+}
 
 function chunkArray<T>(items: T[], size: number): T[][] {
   if (size <= 0) return [items];
@@ -124,6 +174,16 @@ export default function App() {
   const [ownershipFilter, setOwnershipFilter] = useState<OwnershipFilter>('all');
   const [selectedListId, setSelectedListId] = useState<number | 'all'>('all');
   const [watchFilter, setWatchFilter] = useState<WatchFilter>('all');
+  const [genreFilter, setGenreFilter] = useState<string>('all');
+  const [sortBy, setSortBy] = useState<SortOption>(() => {
+    try {
+      const saved = window.localStorage.getItem('director.sortBy') as SortOption | null;
+      if (saved && SORT_OPTIONS.some((o) => o.id === saved)) return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'default';
+  });
   const [viewMode, setViewMode] = useState<'shelf' | 'list'>('shelf');
   const [pageSize, setPageSize] = useState<PageSizeOption>(() => {
     try {
@@ -150,6 +210,8 @@ export default function App() {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedMovieIds, setSelectedMovieIds] = useState<Set<number>>(new Set());
   const [bulkPlatformId, setBulkPlatformId] = useState<string>('');
+  const [bulkGenre, setBulkGenre] = useState<string>('');
+  const [bulkCustomGenre, setBulkCustomGenre] = useState<string>('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
 
@@ -345,7 +407,50 @@ export default function App() {
     setSelectMode(false);
     setSelectedMovieIds(new Set());
     setBulkPlatformId('');
+    setBulkGenre('');
+    setBulkCustomGenre('');
     setBulkDeleteConfirmOpen(false);
+  };
+
+  const handleBulkGenreChange = async () => {
+    const ids = Array.from(selectedMovieIds);
+    if (ids.length === 0 || bulkGenre === '') return;
+    const nextGenre =
+      bulkGenre === '__none__'
+        ? ''
+        : bulkGenre === '__custom__'
+          ? bulkCustomGenre.trim()
+          : bulkGenre;
+    if (bulkGenre === '__custom__' && !nextGenre) {
+      setDataNotice('Enter a custom genre name first.');
+      return;
+    }
+    setBulkBusy(true);
+    setDataNotice(null);
+    try {
+      const res = await apiRequest<{ updated: number; failed: number }>('/api/movies/bulk-genre', {
+        method: 'POST',
+        body: JSON.stringify({ movieIds: ids, genre: nextGenre }),
+      });
+      await loadLibrary(false);
+      exitSelectMode();
+      setDataNotice(
+        nextGenre
+          ? `Updated genre to "${nextGenre}" for ${res.updated} ${res.updated === 1 ? 'movie' : 'movies'}${
+              res.failed > 0 ? ` (${res.failed} skipped)` : ''
+            }.`
+          : `Cleared genre for ${res.updated} ${res.updated === 1 ? 'movie' : 'movies'}${
+              res.failed > 0 ? ` (${res.failed} skipped)` : ''
+            }.`
+      );
+      window.setTimeout(() => setDataNotice(null), 4000);
+    } catch (err) {
+      setDataNotice(
+        err instanceof ApiError ? err.message : 'Unable to update genre for selected movies.'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const handleBulkPlatformChange = async () => {
@@ -467,19 +572,110 @@ export default function App() {
     });
   }, [lists, ownershipFilter, selectedListId]);
 
+  const availableGenres = useMemo(() => {
+    const set = new Set<string>(STANDARD_GENRES);
+    for (const m of movies) {
+      if (m.genre.trim()) set.add(m.genre.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [movies]);
+
+  const libraryGenres = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of movies) {
+      if (m.genre.trim()) set.add(m.genre.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [movies]);
+
   const filteredMovies = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return movies.filter((m) => {
+    const list = movies.filter((m) => {
       if (selectedListId !== 'all' && m.listId !== selectedListId) return false;
       if (watchFilter === 'watched' && !m.watched) return false;
       if (watchFilter === 'unwatched' && m.watched) return false;
+      if (genreFilter === '__none__' && m.genre.trim() !== '') return false;
+      if (
+        genreFilter !== 'all' &&
+        genreFilter !== '__none__' &&
+        m.genre.trim().toLowerCase() !== genreFilter.toLowerCase()
+      ) {
+        return false;
+      }
       if (q) {
         const hay = `${m.title} ${m.director} ${m.genre} ${m.platformName} ${m.physicalLocation} ${m.year || ''} ${m.barcode}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
-  }, [movies, selectedListId, watchFilter, searchQuery]);
+
+    if (sortBy === 'default') return list;
+
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      switch (sortBy) {
+        case 'title-asc':
+          return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        case 'title-desc':
+          return sortTitleKey(b.title).localeCompare(sortTitleKey(a.title));
+        case 'year-desc':
+          if (a.year === null && b.year === null) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (a.year === null) return 1;
+          if (b.year === null) return -1;
+          return b.year - a.year || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        case 'year-asc':
+          if (a.year === null && b.year === null) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (a.year === null) return 1;
+          if (b.year === null) return -1;
+          return a.year - b.year || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        case 'rating-desc':
+          if (a.avgRating === null && b.avgRating === null) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (a.avgRating === null) return 1;
+          if (b.avgRating === null) return -1;
+          return b.avgRating - a.avgRating || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        case 'rating-asc':
+          if (a.avgRating === null && b.avgRating === null) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (a.avgRating === null) return 1;
+          if (b.avgRating === null) return -1;
+          return a.avgRating - b.avgRating || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        case 'genre-asc': {
+          const ga = a.genre.trim().toLowerCase();
+          const gb = b.genre.trim().toLowerCase();
+          if (!ga && !gb) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (!ga) return 1;
+          if (!gb) return -1;
+          return ga.localeCompare(gb) || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        }
+        case 'platform-asc': {
+          const pa = (a.platformName || '').trim().toLowerCase();
+          const pb = (b.platformName || '').trim().toLowerCase();
+          if (!pa && !pb) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (!pa) return 1;
+          if (!pb) return -1;
+          return pa.localeCompare(pb) || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        }
+        case 'runtime-desc':
+          if (a.runtimeMinutes === null && b.runtimeMinutes === null) return sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+          if (a.runtimeMinutes === null) return 1;
+          if (b.runtimeMinutes === null) return -1;
+          return b.runtimeMinutes - a.runtimeMinutes || sortTitleKey(a.title).localeCompare(sortTitleKey(b.title));
+        default:
+          return 0;
+      }
+    });
+    return sorted;
+  }, [movies, selectedListId, watchFilter, genreFilter, searchQuery, sortBy]);
+
+  const handleSortChange = (next: SortOption) => {
+    setSortBy(next);
+    try {
+      window.localStorage.setItem('director.sortBy', next);
+    } catch {
+      // Ignore storage errors
+    }
+    setShelfPages({});
+    setListViewPage(1);
+  };
 
   const handlePageSizeChange = (next: PageSizeOption) => {
     setPageSize(next);
@@ -498,7 +694,7 @@ export default function App() {
   useEffect(() => {
     setShelfPages({});
     setListViewPage(1);
-  }, [searchQuery, watchFilter, ownershipFilter, selectedListId]);
+  }, [searchQuery, watchFilter, genreFilter, ownershipFilter, selectedListId, sortBy]);
 
   const paginatedListViewMovies = useMemo(() => {
     if (pageSize === 'all') return filteredMovies;
@@ -767,6 +963,36 @@ export default function App() {
                     <option value="watched">Watched</option>
                   </select>
 
+                  {/* Genre filter */}
+                  <select
+                    aria-label="Filter by genre"
+                    value={genreFilter}
+                    onChange={(e) => setGenreFilter(e.target.value)}
+                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                  >
+                    <option value="all">All Genres</option>
+                    <option value="__none__">No genre</option>
+                    {libraryGenres.map((g) => (
+                      <option key={g} value={g}>
+                        {g}
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Sort selector */}
+                  <select
+                    aria-label="Sort movies"
+                    value={sortBy}
+                    onChange={(e) => handleSortChange(e.target.value as SortOption)}
+                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                  >
+                    {SORT_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+
                   {/* Page size selector */}
                   <select
                     aria-label="Movies per page"
@@ -912,6 +1138,46 @@ export default function App() {
                       className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
                     >
                       {bulkBusy ? 'Working…' : 'Set Platform'}
+                    </button>
+                    <select
+                      aria-label="Choose genre for selected movies"
+                      value={bulkGenre}
+                      disabled={bulkBusy || selectedMovieIds.size === 0}
+                      onChange={(e) => setBulkGenre(e.target.value)}
+                      className="min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                    >
+                      <option value="">Change genre…</option>
+                      <option value="__none__">Clear genre</option>
+                      {availableGenres.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                      <option value="__custom__">Custom genre…</option>
+                    </select>
+                    {bulkGenre === '__custom__' && (
+                      <input
+                        type="text"
+                        aria-label="Custom genre name"
+                        value={bulkCustomGenre}
+                        disabled={bulkBusy || selectedMovieIds.size === 0}
+                        onChange={(e) => setBulkCustomGenre(e.target.value)}
+                        placeholder="Type genre…"
+                        className="min-h-[38px] w-36 rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] placeholder:text-[#786e60] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                      />
+                    )}
+                    <button
+                      type="button"
+                      disabled={
+                        bulkBusy ||
+                        selectedMovieIds.size === 0 ||
+                        bulkGenre === '' ||
+                        (bulkGenre === '__custom__' && !bulkCustomGenre.trim())
+                      }
+                      onClick={() => void handleBulkGenreChange()}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {bulkBusy ? 'Working…' : 'Set Genre'}
                     </button>
                     <button
                       type="button"
