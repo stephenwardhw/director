@@ -4,12 +4,16 @@ const path = require('node:path');
 let appVersion = '1.0.0';
 try {
   const buildInfoPath = path.join(__dirname, 'build-info.json');
+  const pkgPath = path.join(__dirname, 'package.json');
   if (fs.existsSync(buildInfoPath)) {
     const info = JSON.parse(fs.readFileSync(buildInfoPath, 'utf8'));
     if (info && info.version) appVersion = String(info.version);
+  } else if (fs.existsSync(pkgPath)) {
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (pkg && pkg.version) appVersion = String(pkg.version);
   }
 } catch {
-  // Fallback to default version if build-info.json cannot be read
+  // Fallback to default version if metadata files cannot be read
 }
 
 let dotEnvPort;
@@ -37,8 +41,8 @@ module.exports = {
   apps: [
     {
       name: 'director',
-      script: 'node',
-      args: 'dist-server/server.js',
+      script: 'dist-server/server.js',
+      interpreter: 'node',
       cwd: __dirname,
       version: appVersion,
       instances: 1,

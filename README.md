@@ -69,12 +69,15 @@
    pm2 start ecosystem.config.cjs
    # After future builds or .env edits:
    pm2 reload ecosystem.config.cjs --update-env
+   # One-time switch if an older PM2 entry used `script: 'node'` so the version column populates:
+   pm2 delete director && pm2 start ecosystem.config.cjs
    ```
 4. View status, build version, and logs:
    ```bash
    pm2 list
    pm2 logs director
    ```
+   `ecosystem.config.cjs` launches `dist-server/server.js` with `interpreter: 'node'` so PM2 reads the auto-incremented `1.0.X` version from `package.json` into the `version` column of `pm2 list`.
    Logs are written to:
    - `./logs/director-out.log` (startup info, mutating API actions, deletions, CSV imports)
    - `./logs/director-error.log` (warnings, rejected requests, failed deletes/saves, unhandled errors)
@@ -156,7 +159,7 @@ The **Import CSV** modal accepts standard UTF-8 CSV files (with optional BOM and
 | `streamingUrl` | No | `streamingUrl`, `platformUrl`, `streamUrl`, `url`, `link`, `watchUrl` | Must be a valid `http://` or `https://` URL |
 | `physicalLocation` | No | `physicalLocation`, `location`, `shelf`, `shelfLocation` | `"Living Room · Shelf A1"` |
 | `barcode` | No | `barcode`, `upc`, `ean` | `"097361157948"` |
-| `imdbId` | No | `imdbId` | `"tt15239678"` (automatically builds `imdbUrl` if blank) |
+| `imdbId` | No | `imdbId` | `"tt15239678"` or embedded metadata like `"Tmdb=14161\|Imdb=tt1190080\|Tvdb=678"` (automatically extracts the `tt...` ID and builds `imdbUrl` if blank; you can also pick any custom column in the modal's **Embedded IMDb ID Column** dropdown) |
 | `imdbUrl` | No | `imdbUrl`, `imdb` | `"https://www.imdb.com/title/tt15239678/"` |
 | `posterUrl` | No | `posterUrl`, `poster`, `image`, `imageUrl` | Valid `http://` or `https://` image URL |
 | `synopsis` | No | `synopsis`, `description`, `overview`, `notes`, `plot` | Short description or personal notes |

@@ -102,20 +102,66 @@ function parseRuntime(val: string): number | null {
   return n;
 }
 
-function mapCsvToMovies(csvText: string): {
+function extractImdbId(raw: string): string {
+  const value = raw.trim();
+  if (!value) return '';
+  const keyed = value.match(/(?:^|[|,;\s])imdb(?:id|_id)?\s*[=:]\s*(tt\d{6,10})(?=$|[|,;\s/])/i);
+  if (keyed?.[1]) return keyed[1].toLowerCase();
+  const standalone = value.match(/\b(tt\d{6,10})\b/i);
+  return standalone?.[1] ? standalone[1].toLowerCase() : '';
+}
+
+function detectEmbeddedImdbColumn(rows: string[][]): number {
+  const headerCount = rows[0]?.length ?? 0;
+  const maxSample = Math.min(rows.length, 25);
+  for (let col = 0; col < headerCount; col++) {
+    for (let r = 1; r < maxSample; r++) {
+      const val = rows[r]?.[col] ?? '';
+      if (/(?:^|[|,;\s])imdb(?:id|_id)?\s*[=:]\s*tt\d{6,10}(?=$|[|,;\s/])/i.test(val)) {
+        return col;
+      }
+    }
+  }
+  return -1;
+}
+
+function mapCsvToMovies(
+  csvText: string,
+  imdbSourceColumnIndex: number | null
+): {
   movies: ParsedCsvMovie[];
   skippedMissingTitle: number;
   hasHeader: boolean;
+  rawHeaders: string[];
+  autoDetectedImdbCol: number;
+  extractedImdbCount: number;
 } {
   const rows = parseCsvRows(csvText);
-  if (rows.length === 0) return { movies: [], skippedMissingTitle: 0, hasHeader: false };
+  if (rows.length === 0) {
+    return {
+      movies: [],
+      skippedMissingTitle: 0,
+      hasHeader: false,
+      rawHeaders: [],
+      autoDetectedImdbCol: -1,
+      extractedImdbCount: 0,
+    };
+  }
 
-  const headers = rows[0].map(normalizeHeader);
+  const rawHeaders = rows[0].map((h) => h.trim());
+  const headers = rawHeaders.map(normalizeHeader);
   const idx = (...aliases: string[]) => headers.findIndex((h) => aliases.includes(h));
 
   const titleIdx = idx('title', 'movietitle', 'name', 'movie');
   if (titleIdx === -1) {
-    return { movies: [], skippedMissingTitle: 0, hasHeader: false };
+    return {
+      movies: [],
+      skippedMissingTitle: 0,
+      hasHeader: false,
+      rawHeaders,
+      autoDetectedImdbCol: -1,
+      extractedImdbCount: 0,
+    };
   }
 
   const yearIdx = idx('year', 'releaseyear');
@@ -128,14 +174,24 @@ function mapCsvToMovies(csvText: string): {
   const barcodeIdx = idx('barcode', 'upc', 'ean');
   const imdbIdIdx = idx('imdbid');
   const imdbUrlIdx = idx('imdburl', 'imdb');
+  const externalIdsIdx = idx('externalids', 'externalid', 'providerids', 'providerid', 'ids', 'metadata', 'refs');
   const posterIdx = idx('posterurl', 'poster', 'image', 'imageurl');
   const synopsisIdx = idx('synopsis', 'description', 'overview', 'notes', 'plot');
   const watchedIdx = idx('watched', 'seen', 'iswatched');
+
+  const autoDetectedImdbCol = detectEmbeddedImdbColumn(rows);
+  const selectedImdbCol =
+    imdbSourceColumnIndex !== null &&
+    imdbSourceColumnIndex >= 0 &&
+    imdbSourceColumnIndex < rawHeaders.length
+      ? imdbSourceColumnIndex
+      : -1;
 
   const cell = (r: string[], i: number) => (i >= 0 && i < r.length ? r[i].trim() : '');
 
   const movies: ParsedCsvMovie[] = [];
   let skippedMissingTitle = 0;
+  let extractedImdbCount = 0;
 
   for (let r = 1; r < rows.length; r++) {
     const rawRow = rows[r];
@@ -144,10 +200,28 @@ function mapCsvToMovies(csvText: string): {
       skippedMissingTitle++;
       continue;
     }
-    const imdbId = cell(rawRow, imdbIdIdx);
+
+    const rawImdbIdCell = cell(rawRow, imdbIdIdx);
     const imdbUrlRaw = cell(rawRow, imdbUrlIdx);
+    const imdbFromSelected = selectedImdbCol >= 0 ? extractImdbId(cell(rawRow, selectedImdbCol)) : '';
+    const imdbFromDetected = autoDetectedImdbCol >= 0 ? extractImdbId(cell(rawRow, autoDetectedImdbCol)) : '';
+    const imdbFromIdCol = extractImdbId(rawImdbIdCell);
+    const imdbFromUrlCol = extractImdbId(imdbUrlRaw);
+    const imdbFromExternalCol = externalIdsIdx >= 0 ? extractImdbId(cell(rawRow, externalIdsIdx)) : '';
+
+    const imdbId =
+      imdbFromSelected ||
+      imdbFromIdCol ||
+      imdbFromUrlCol ||
+      imdbFromDetected ||
+      imdbFromExternalCol ||
+      (rawImdbIdCell && rawImdbIdCell.length <= 32 ? rawImdbIdCell : '');
+
+    if (/^tt\d{6,10}$/i.test(imdbId)) extractedImdbCount++;
+
     const imdbUrl =
-      imdbUrlRaw || (imdbId && /^tt\d{7,10}$/i.test(imdbId) ? `https://www.imdb.com/title/${imdbId}/` : '');
+      imdbUrlRaw ||
+      (imdbId && /^tt\d{6,10}$/i.test(imdbId) ? `https://www.imdb.com/title/${imdbId}/` : '');
 
     movies.push({
       rowNumber: r + 1,
@@ -168,7 +242,14 @@ function mapCsvToMovies(csvText: string): {
     });
   }
 
-  return { movies, skippedMissingTitle, hasHeader: true };
+  return {
+    movies,
+    skippedMissingTitle,
+    hasHeader: true,
+    rawHeaders,
+    autoDetectedImdbCol,
+    extractedImdbCount,
+  };
 }
 
 export const CsvImportModal: React.FC<CsvImportModalProps> = ({
@@ -184,6 +265,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   );
   const [fileName, setFileName] = useState('');
   const [csvText, setCsvText] = useState('');
+  const [imdbSourceCol, setImdbSourceCol] = useState<string>('');
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<{ imported: number; skipped: number } | null>(null);
@@ -196,7 +278,10 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     }
   }, [open, defaultListId, lists]);
 
-  const parsed = useMemo(() => mapCsvToMovies(csvText), [csvText]);
+  const parsed = useMemo(() => {
+    const colIndex = imdbSourceCol !== '' ? Number.parseInt(imdbSourceCol, 10) : null;
+    return mapCsvToMovies(csvText, Number.isInteger(colIndex) ? colIndex : null);
+  }, [csvText, imdbSourceCol]);
 
   const platformNamesLower = useMemo(
     () => new Set(platforms.map((p) => p.name.trim().toLowerCase())),
@@ -222,6 +307,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     if (!file) return;
     setError(null);
     setResult(null);
+    setImdbSourceCol('');
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = () => {
@@ -269,6 +355,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
       });
       setCsvText('');
       setFileName('');
+      setImdbSourceCol('');
       await onImported();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to import CSV movies.');
@@ -395,9 +482,39 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                 </p>
               ) : (
                 <>
+                  <div>
+                    <label htmlFor="csv-imdb-source" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                      Embedded IMDb ID Column <span className="font-normal text-[#8f8576]">(optional)</span>
+                    </label>
+                    <select
+                      id="csv-imdb-source"
+                      value={imdbSourceCol}
+                      onChange={(e) => setImdbSourceCol(e.target.value)}
+                      className="w-full min-h-[40px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                    >
+                      <option value="">
+                        {parsed.autoDetectedImdbCol >= 0
+                          ? `Auto-detect (detected: ${parsed.rawHeaders[parsed.autoDetectedImdbCol] || `Column ${parsed.autoDetectedImdbCol + 1}`})`
+                          : 'Auto-detect (imdbId / imdbUrl / metadata)'}
+                      </option>
+                      {parsed.rawHeaders.map((header, index) => (
+                        <option key={`${index}-${header}`} value={String(index)}>
+                          {header || `Column ${index + 1}`}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1 text-[11px] text-[#8f8576]">
+                      Extracts IDs like <span className="font-mono text-[#b8ae9e]">Imdb=tt1190080</span> from delimited fields such as{' '}
+                      <span className="font-mono text-[#b8ae9e]">Tmdb=14161|Imdb=tt1190080|Tvdb=678</span>.
+                    </p>
+                  </div>
+
                   <div className="text-xs font-mono tabular-nums text-[#a59b8b]">
                     Ready to import {parsed.movies.length}{' '}
                     {parsed.movies.length === 1 ? 'movie' : 'movies'}
+                    {parsed.extractedImdbCount > 0
+                      ? ` · ${parsed.extractedImdbCount} IMDb ID${parsed.extractedImdbCount === 1 ? '' : 's'}`
+                      : ''}
                     {parsed.skippedMissingTitle > 0
                       ? ` · ${parsed.skippedMissingTitle} missing title`
                       : ''}
@@ -410,6 +527,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                           <tr>
                             <th className="py-2 px-3 font-medium">Title</th>
                             <th className="py-2 px-3 font-medium">Year</th>
+                            <th className="py-2 px-3 font-medium">IMDb ID</th>
                             <th className="py-2 px-3 font-medium">Platform</th>
                             <th className="py-2 px-3 font-medium">Stream URL</th>
                             <th className="py-2 px-3 font-medium">Watched</th>
@@ -422,14 +540,21 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                               platformNamesLower.has(m.platformName.trim().toLowerCase());
                             return (
                               <tr key={`${m.rowNumber}-${m.title}`}>
-                                <td className="py-1.5 px-3 text-[#f4efe6] font-medium truncate max-w-[180px]">
+                                <td className="py-1.5 px-3 text-[#f4efe6] font-medium truncate max-w-[160px]">
                                   {m.title}
                                 </td>
                                 <td className="py-1.5 px-3 font-mono tabular-nums text-[#b8ae9e]">
                                   {m.year || '—'}
                                 </td>
                                 <td
-                                  className={`py-1.5 px-3 truncate max-w-[130px] ${
+                                  className={`py-1.5 px-3 font-mono whitespace-nowrap ${
+                                    /^tt\d{6,10}$/i.test(m.imdbId) ? 'text-[#cdebd3]' : 'text-[#8f8576]'
+                                  }`}
+                                >
+                                  {m.imdbId || '—'}
+                                </td>
+                                <td
+                                  className={`py-1.5 px-3 truncate max-w-[120px] ${
                                     m.platformName
                                       ? matchedPlat
                                         ? 'text-[#cdebd3]'
@@ -439,7 +564,7 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                                 >
                                   {m.platformName || 'Unassigned'}
                                 </td>
-                                <td className="py-1.5 px-3 font-mono text-[#8f8576] truncate max-w-[140px]">
+                                <td className="py-1.5 px-3 font-mono text-[#8f8576] truncate max-w-[120px]">
                                   {m.platformUrl || '—'}
                                 </td>
                                 <td className="py-1.5 px-3 text-[#b8ae9e]">

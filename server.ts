@@ -742,6 +742,17 @@ app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res
         }
       }
 
+      const rawImdb = typeof raw?.imdbId === 'string' ? raw.imdbId.trim() : '';
+      const rawImdbUrl = sanitizeUrl(raw?.imdbUrl);
+      const keyedImdb = rawImdb.match(/(?:^|[|,;\s])imdb(?:id|_id)?\s*[=:]\s*(tt\d{6,10})(?=$|[|,;\s/])/i);
+      const standaloneImdb = rawImdb.match(/\b(tt\d{6,10})\b/i);
+      const normalizedImdbId = (keyedImdb?.[1] || standaloneImdb?.[1] || rawImdb).toLowerCase().slice(0, 32);
+      const normalizedImdbUrl =
+        rawImdbUrl ||
+        (/^tt\d{6,10}$/i.test(normalizedImdbId)
+          ? `https://www.imdb.com/title/${normalizedImdbId}/`
+          : '');
+
       try {
         const movie = await createMovie(req.user!.id, {
           listId,
@@ -752,8 +763,8 @@ app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res
           runtimeMinutes: parseOptionalInt(raw?.runtimeMinutes),
           synopsis: typeof raw?.synopsis === 'string' ? raw.synopsis.trim().slice(0, 2000) : '',
           posterUrl: sanitizeUrl(raw?.posterUrl),
-          imdbId: typeof raw?.imdbId === 'string' ? raw.imdbId.trim().slice(0, 32) : '',
-          imdbUrl: sanitizeUrl(raw?.imdbUrl),
+          imdbId: normalizedImdbId,
+          imdbUrl: normalizedImdbUrl,
           platformId: resolvedPlatformId,
           platformUrl: sanitizeUrl(raw?.platformUrl),
           physicalLocation:
