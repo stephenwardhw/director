@@ -62,6 +62,7 @@ import {
 import {
   isSafeHttpUrl,
   lookupBarcode,
+  lookupImdbPosterById,
   parseStreamingShareLink,
   searchImdbByTitle,
 } from './server/lookups.ts';
@@ -721,19 +722,12 @@ app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res
       platformByName.set(p.name.trim().toLowerCase(), p.id);
     }
 
-    const created: unknown[] = [];
-    const errors: Array<{ row: number; reason: string }> = [];
-    let skipped = 0;
+    const shouldFetchPosters = req.body?.fetchPosters !== false;
 
-    for (let i = 0; i < items.length; i++) {
-      const raw = items[i] as Record<string, unknown> | null;
+    const typedItems = items as unknown[];
+    const prepared = typedItems.map((item: unknown, index: number) => {
+      const raw = (item && typeof item === 'object' ? item : null) as Record<string, unknown> | null;
       const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 255) : '';
-      if (!title) {
-        skipped++;
-        errors.push({ row: i + 1, reason: 'Missing title' });
-        continue;
-      }
-
       let resolvedPlatformId = parseOptionalInt(raw?.platformId);
       if (!resolvedPlatformId && typeof raw?.platformName === 'string') {
         const key = raw.platformName.trim().toLowerCase();
@@ -753,30 +747,90 @@ app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res
           ? `https://www.imdb.com/title/${normalizedImdbId}/`
           : '');
 
+      return {
+        index,
+        raw,
+        title,
+        resolvedPlatformId,
+        normalizedImdbId,
+        normalizedImdbUrl,
+        posterUrl: sanitizeUrl(raw?.posterUrl),
+      };
+    });
+
+    // Resolve missing posters from IMDb using bounded concurrency (deduplicated by IMDb ID)
+    const posterByImdbId = new Map<string, string>();
+    if (shouldFetchPosters) {
+      const idsToLookup: string[] = Array.from(
+        new Set<string>(
+          prepared
+            .filter(
+              (row) =>
+                row.title &&
+                !row.posterUrl &&
+                /^tt\d{6,10}$/i.test(row.normalizedImdbId)
+            )
+            .map((row) => row.normalizedImdbId.toLowerCase())
+        )
+      );
+
+      let cursor = 0;
+      const workerCount = Math.min(6, idsToLookup.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < idsToLookup.length) {
+          const currentIdx = cursor++;
+          const id = idsToLookup[currentIdx];
+          if (!id) continue;
+          const found = await lookupImdbPosterById(id);
+          if (found) posterByImdbId.set(id, sanitizeUrl(found));
+        }
+      });
+      await Promise.all(workers);
+    }
+
+    const created: unknown[] = [];
+    const errors: Array<{ row: number; reason: string }> = [];
+    let skipped = 0;
+    let postersFetched = 0;
+
+    for (const row of prepared) {
+      if (!row.title) {
+        skipped++;
+        errors.push({ row: row.index + 1, reason: 'Missing title' });
+        continue;
+      }
+
+      const resolvedPoster =
+        row.posterUrl ||
+        (row.normalizedImdbId ? posterByImdbId.get(row.normalizedImdbId.toLowerCase()) || '' : '');
+      if (!row.posterUrl && resolvedPoster) postersFetched++;
+
       try {
         const movie = await createMovie(req.user!.id, {
           listId,
-          title,
-          year: parseOptionalInt(raw?.year),
-          director: typeof raw?.director === 'string' ? raw.director.trim().slice(0, 255) : '',
-          genre: typeof raw?.genre === 'string' ? raw.genre.trim().slice(0, 120) : '',
-          runtimeMinutes: parseOptionalInt(raw?.runtimeMinutes),
-          synopsis: typeof raw?.synopsis === 'string' ? raw.synopsis.trim().slice(0, 2000) : '',
-          posterUrl: sanitizeUrl(raw?.posterUrl),
-          imdbId: normalizedImdbId,
-          imdbUrl: normalizedImdbUrl,
-          platformId: resolvedPlatformId,
-          platformUrl: sanitizeUrl(raw?.platformUrl),
+          title: row.title,
+          year: parseOptionalInt(row.raw?.year),
+          director: typeof row.raw?.director === 'string' ? row.raw.director.trim().slice(0, 255) : '',
+          genre: typeof row.raw?.genre === 'string' ? row.raw.genre.trim().slice(0, 120) : '',
+          runtimeMinutes: parseOptionalInt(row.raw?.runtimeMinutes),
+          synopsis: typeof row.raw?.synopsis === 'string' ? row.raw.synopsis.trim().slice(0, 2000) : '',
+          posterUrl: resolvedPoster,
+          imdbId: row.normalizedImdbId,
+          imdbUrl: row.normalizedImdbUrl,
+          platformId: row.resolvedPlatformId,
+          platformUrl: sanitizeUrl(row.raw?.platformUrl),
           physicalLocation:
-            typeof raw?.physicalLocation === 'string' ? raw.physicalLocation.trim().slice(0, 255) : '',
-          barcode: typeof raw?.barcode === 'string' ? raw.barcode.trim().slice(0, 64) : '',
-          watched: Boolean(raw?.watched),
+            typeof row.raw?.physicalLocation === 'string'
+              ? row.raw.physicalLocation.trim().slice(0, 255)
+              : '',
+          barcode: typeof row.raw?.barcode === 'string' ? row.raw.barcode.trim().slice(0, 64) : '',
+          watched: Boolean(row.raw?.watched),
         });
         created.push(movie);
       } catch (rowErr) {
         skipped++;
         errors.push({
-          row: i + 1,
+          row: row.index + 1,
           reason: rowErr instanceof Error ? rowErr.message : 'Unable to save row',
         });
       }
@@ -788,11 +842,13 @@ app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res
       total: items.length,
       imported: created.length,
       skipped,
+      postersFetched,
     });
 
     res.status(201).json({
       imported: created.length,
       skipped,
+      postersFetched,
       errors: errors.slice(0, 25),
       movies: created,
     });

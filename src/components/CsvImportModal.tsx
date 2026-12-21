@@ -266,9 +266,14 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
   const [fileName, setFileName] = useState('');
   const [csvText, setCsvText] = useState('');
   const [imdbSourceCol, setImdbSourceCol] = useState<string>('');
+  const [fetchPosters, setFetchPosters] = useState(true);
   const [importing, setImporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [result, setResult] = useState<{ imported: number; skipped: number } | null>(null);
+  const [result, setResult] = useState<{
+    imported: number;
+    skipped: number;
+    postersFetched: number;
+  } | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -342,16 +347,22 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
     setImporting(true);
     setError(null);
     try {
-      const res = await apiRequest<{ imported: number; skipped: number }>('/api/movies/bulk', {
+      const res = await apiRequest<{
+        imported: number;
+        skipped: number;
+        postersFetched?: number;
+      }>('/api/movies/bulk', {
         method: 'POST',
         body: JSON.stringify({
           listId: Number(listId),
           movies: parsed.movies,
+          fetchPosters,
         }),
       });
       setResult({
         imported: res.imported,
         skipped: res.skipped + parsed.skippedMissingTitle,
+        postersFetched: res.postersFetched || 0,
       });
       setCsvText('');
       setFileName('');
@@ -400,6 +411,9 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
               <span>
                 Imported <strong>{result.imported}</strong>{' '}
                 {result.imported === 1 ? 'movie' : 'movies'} to the shelf
+                {result.postersFetched > 0
+                  ? ` · ${result.postersFetched} poster${result.postersFetched === 1 ? '' : 's'} fetched from IMDb`
+                  : ''}
                 {result.skipped > 0 ? ` (${result.skipped} skipped)` : ''}.
               </span>
             </div>
@@ -509,6 +523,19 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
                     </p>
                   </div>
 
+                  <label className="flex items-start gap-2.5 rounded-lg bg-[#14110f] border border-[#f4efe6]/10 px-3 py-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={fetchPosters}
+                      onChange={(e) => setFetchPosters(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#d4943a] rounded"
+                    />
+                    <span className="text-xs text-[#d8cfc0] leading-snug">
+                      Auto-fetch missing posters from IMDb using each row&apos;s IMDb ID{' '}
+                      <span className="text-[#8f8576]">(selects the first matching result)</span>
+                    </span>
+                  </label>
+
                   <div className="text-xs font-mono tabular-nums text-[#a59b8b]">
                     Ready to import {parsed.movies.length}{' '}
                     {parsed.movies.length === 1 ? 'movie' : 'movies'}
@@ -603,7 +630,11 @@ export const CsvImportModal: React.FC<CsvImportModalProps> = ({
             className="min-h-[42px] px-5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 inline-flex items-center gap-1.5"
           >
             <Upload className="w-3.5 h-3.5" />
-            {importing ? 'Importing…' : `Import ${parsed.movies.length || ''} Movies`.trim()}
+            {importing
+              ? fetchPosters && parsed.extractedImdbCount > 0
+                ? 'Importing & fetching posters…'
+                : 'Importing…'
+              : `Import ${parsed.movies.length || ''} Movies`.trim()}
           </button>
         </div>
       </div>

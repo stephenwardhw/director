@@ -185,6 +185,72 @@ export async function searchImdbByTitle(query: string): Promise<ImdbMatch[]> {
   return results.slice(0, 12);
 }
 
+const imdbPosterCache = new Map<string, string>();
+const MAX_IMDB_POSTER_CACHE = 1000;
+
+export async function lookupImdbPosterById(imdbId: string): Promise<string> {
+  const cleanId = imdbId.trim().toLowerCase();
+  if (!/^tt\d{6,10}$/.test(cleanId)) return '';
+
+  const cached = imdbPosterCache.get(cleanId);
+  if (cached !== undefined) return cached;
+
+  let posterUrl = '';
+
+  // 1. Optional OMDb exact ID lookup (uses i=, not s=)
+  if (config.omdbApiKey) {
+    try {
+      const omdbUrl = new URL('https://www.omdbapi.com/');
+      omdbUrl.searchParams.set('apikey', config.omdbApiKey);
+      omdbUrl.searchParams.set('i', cleanId);
+      const res = await fetch(omdbUrl.toString(), { signal: AbortSignal.timeout(4000) });
+      if (res.ok) {
+        const data = (await res.json()) as { Poster?: string };
+        if (data.Poster && data.Poster !== 'N/A' && isSafeHttpUrl(data.Poster)) {
+          posterUrl = data.Poster;
+        }
+      }
+    } catch {
+      // Fall through to IMDb public suggestion endpoint
+    }
+  }
+
+  // 2. Public IMDb suggestion endpoint (pick exact match with poster, or first result with poster)
+  if (!posterUrl) {
+    try {
+      const firstChar = cleanId[0] || 't';
+      const suggestUrl = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(cleanId)}.json`;
+      const res = await fetch(suggestUrl, {
+        headers: { 'User-Agent': 'DirectorMovieLibrary/1.0' },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          d?: Array<{ id?: string; i?: { imageUrl?: string } }>;
+        };
+        const items = data.d || [];
+        const withPoster = items.filter(
+          (item) => item.i?.imageUrl && isSafeHttpUrl(item.i.imageUrl)
+        );
+        const exact = withPoster.find((item) => item.id?.toLowerCase() === cleanId);
+        const chosen = exact || withPoster[0];
+        if (chosen?.i?.imageUrl) {
+          posterUrl = chosen.i.imageUrl;
+        }
+      }
+    } catch {
+      // Graceful fallback to empty poster URL
+    }
+  }
+
+  if (imdbPosterCache.size >= MAX_IMDB_POSTER_CACHE) {
+    const oldestKey = imdbPosterCache.keys().next().value;
+    if (oldestKey) imdbPosterCache.delete(oldestKey);
+  }
+  imdbPosterCache.set(cleanId, posterUrl);
+  return posterUrl;
+}
+
 export async function lookupBarcode(barcode: string): Promise<{
   barcode: string;
   detectedTitle: string;
