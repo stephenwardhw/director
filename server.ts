@@ -60,8 +60,10 @@ import {
   upsertReview,
 } from './server/db.ts';
 import {
+  extractImdbIdFromInput,
   isSafeHttpUrl,
   lookupBarcode,
+  lookupImdbById,
   lookupImdbPosterById,
   parseStreamingShareLink,
   searchImdbByTitle,
@@ -1216,6 +1218,21 @@ app.get('/api/lookup/imdb', authRequired, async (req, res) => {
   const query = typeof req.query.q === 'string' ? req.query.q : '';
   const matches = await searchImdbByTitle(query);
   res.json({ matches });
+});
+
+app.get('/api/lookup/imdb/:id', authRequired, async (req, res) => {
+  const rawId = typeof req.params.id === 'string' ? req.params.id : '';
+  const cleanId = extractImdbIdFromInput(rawId);
+  if (!cleanId) {
+    res.status(400).json({ error: 'Enter a valid IMDb ID (for example: tt1190080).' });
+    return;
+  }
+  const movie = await lookupImdbById(cleanId);
+  if (!movie) {
+    res.status(404).json({ error: `No IMDb record found for ${cleanId}.` });
+    return;
+  }
+  res.json({ movie });
 });
 
 app.get('/api/lookup/barcode', authRequired, async (req, res) => {

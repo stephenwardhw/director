@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckSquare,
+  Copy,
   Disc3,
   ExternalLink,
   Film,
@@ -31,6 +32,7 @@ import { AuthScreen } from './components/AuthScreen';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { CsvImportModal } from './components/CsvImportModal';
 import { DirectorIcon } from './components/DirectorIcon';
+import { DuplicatesModal, findDuplicateGroups } from './components/DuplicatesModal';
 import { ListsAndGroupsPanel } from './components/ListsAndGroupsPanel';
 import { MovieDetailModal } from './components/MovieDetailModal';
 import { MovieShelfCard } from './components/MovieShelfCard';
@@ -140,6 +142,7 @@ export default function App() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addModalMode, setAddModalMode] = useState<'manual' | 'link' | 'barcode'>('manual');
   const [csvModalOpen, setCsvModalOpen] = useState(false);
+  const [duplicatesModalOpen, setDuplicatesModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
 
@@ -417,6 +420,10 @@ export default function App() {
   };
 
   const pendingRecsCount = recommendations.incoming.filter((r) => r.status === 'pending').length;
+  const duplicateGroupCount = useMemo(
+    () => findDuplicateGroups(movies, true).length,
+    [movies]
+  );
 
   const filteredLists = useMemo(() => {
     return lists.filter((l) => {
@@ -654,6 +661,19 @@ export default function App() {
                   >
                     <Upload className="w-3.5 h-3.5 text-[#d4943a]" />
                     Import CSV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDuplicatesModalOpen(true)}
+                    disabled={movies.length < 2}
+                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                      duplicateGroupCount > 0
+                        ? 'bg-[#2a2117] border-[#d4943a]/50 text-[#f0c078] hover:bg-[#362a1d]'
+                        : 'bg-[#1f1a16] border-[#f4efe6]/14 text-[#f4efe6] hover:bg-[#2b231c]'
+                    }`}
+                  >
+                    <Copy className="w-3.5 h-3.5 text-[#d4943a]" />
+                    Duplicates{duplicateGroupCount > 0 ? ` (${duplicateGroupCount})` : ''}
                   </button>
                   <PWAInstallButton />
                 </div>
@@ -1407,6 +1427,20 @@ export default function App() {
         defaultListId={selectedListId === 'all' ? lists[0]?.id : selectedListId}
         onClose={() => setCsvModalOpen(false)}
         onImported={() => loadLibrary(false)}
+      />
+
+      <DuplicatesModal
+        open={duplicatesModalOpen}
+        movies={movies}
+        lists={lists}
+        onClose={() => setDuplicatesModalOpen(false)}
+        onEditMovie={(m) => {
+          setDuplicatesModalOpen(false);
+          setEditingMovie(m);
+          setAddModalMode('manual');
+          setAddModalOpen(true);
+        }}
+        onChanged={() => loadLibrary(false)}
       />
 
       <ConfirmDialog

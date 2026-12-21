@@ -44,6 +44,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
 
   const [imdbMatches, setImdbMatches] = useState<ImdbMatch[]>([]);
   const [searchingImdb, setSearchingImdb] = useState(false);
+  const [lookingUpImdbId, setLookingUpImdbId] = useState(false);
   const [shareLinkInput, setShareLinkInput] = useState('');
   const [parsingLink, setParsingLink] = useState(false);
   const [barcodeInput, setBarcodeInput] = useState('');
@@ -134,6 +135,54 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       setError(err instanceof ApiError ? err.message : 'Unable to search IMDb right now.');
     } finally {
       setSearchingImdb(false);
+    }
+  };
+
+  const handleImdbIdLookup = async () => {
+    const raw = imdbId.trim();
+    const keyed = raw.match(/(?:^|[|,;\s])imdb(?:id|_id)?\s*[=:]\s*(tt\d{6,10})(?=$|[|,;\s/])/i);
+    const standalone = raw.match(/\b(tt\d{6,10})\b/i);
+    const cleanId = (keyed?.[1] || standalone?.[1] || '').toLowerCase();
+    if (!cleanId) {
+      setError('Enter a valid IMDb ID (for example: tt1190080) or paste an IMDb URL.');
+      return;
+    }
+    setError(null);
+    setStatusNote(null);
+    setLookingUpImdbId(true);
+    try {
+      const res = await apiRequest<{
+        movie: {
+          imdbId: string;
+          title: string;
+          year: number | null;
+          director: string;
+          genre: string;
+          runtimeMinutes: number | null;
+          synopsis: string;
+          posterUrl: string;
+          imdbUrl: string;
+        };
+      }>(`/api/lookup/imdb/${encodeURIComponent(cleanId)}`);
+
+      const m = res.movie;
+      setImdbId(m.imdbId);
+      setImdbUrl(m.imdbUrl);
+      if (m.title) setTitle(m.title);
+      if (m.year) setYear(String(m.year));
+      if (m.director) setDirector(m.director);
+      if (m.genre) setGenre(m.genre);
+      if (m.runtimeMinutes) setRuntimeMinutes(String(m.runtimeMinutes));
+      if (m.synopsis) setSynopsis(m.synopsis);
+      if (m.posterUrl) setPosterUrl(m.posterUrl);
+      setImdbMatches([]);
+      setStatusNote(
+        `Loaded details for ${m.title || m.imdbId}${m.year ? ` (${m.year})` : ''} from IMDb ID ${m.imdbId}.`
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Unable to look up IMDb ID ${cleanId}.`);
+    } finally {
+      setLookingUpImdbId(false);
     }
   };
 
@@ -639,6 +688,29 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
+                  <label htmlFor="movie-imdb-id" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    IMDb ID
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="movie-imdb-id"
+                      type="text"
+                      value={imdbId}
+                      onChange={(e) => setImdbId(e.target.value)}
+                      placeholder="tt1190080"
+                      className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={lookingUpImdbId || !imdbId.trim()}
+                      onClick={() => void handleImdbIdLookup()}
+                      className="min-h-[42px] px-3 rounded-lg bg-[#2b221a] border border-[#d4943a]/35 text-xs font-medium text-[#f0c078] hover:bg-[#3b2e23] transition-colors whitespace-nowrap disabled:opacity-50"
+                    >
+                      {lookingUpImdbId ? 'Fetching…' : 'Lookup ID'}
+                    </button>
+                  </div>
+                </div>
+                <div>
                   <label htmlFor="movie-imdb-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
                     IMDb Link
                   </label>
@@ -664,7 +736,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                     )}
                   </div>
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <label htmlFor="movie-poster-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
                     Poster Image URL
                   </label>

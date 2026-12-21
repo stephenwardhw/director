@@ -251,6 +251,122 @@ export async function lookupImdbPosterById(imdbId: string): Promise<string> {
   return posterUrl;
 }
 
+export interface ImdbDetailResult {
+  imdbId: string;
+  title: string;
+  year: number | null;
+  director: string;
+  genre: string;
+  runtimeMinutes: number | null;
+  synopsis: string;
+  posterUrl: string;
+  imdbUrl: string;
+}
+
+export function extractImdbIdFromInput(raw: string): string {
+  const value = raw.trim();
+  if (!value) return '';
+  const keyed = value.match(/(?:^|[|,;\s])imdb(?:id|_id)?\s*[=:]\s*(tt\d{6,10})(?=$|[|,;\s/])/i);
+  if (keyed?.[1]) return keyed[1].toLowerCase();
+  const standalone = value.match(/\b(tt\d{6,10})\b/i);
+  return standalone?.[1] ? standalone[1].toLowerCase() : '';
+}
+
+export async function lookupImdbById(rawId: string): Promise<ImdbDetailResult | null> {
+  const cleanId = extractImdbIdFromInput(rawId);
+  if (!cleanId) return null;
+
+  const result: ImdbDetailResult = {
+    imdbId: cleanId,
+    title: '',
+    year: null,
+    director: '',
+    genre: '',
+    runtimeMinutes: null,
+    synopsis: '',
+    posterUrl: '',
+    imdbUrl: `https://www.imdb.com/title/${cleanId}/`,
+  };
+
+  // 1. Optional OMDb exact ID lookup (richer metadata: director, genre, runtime, plot)
+  if (config.omdbApiKey) {
+    try {
+      const omdbUrl = new URL('https://www.omdbapi.com/');
+      omdbUrl.searchParams.set('apikey', config.omdbApiKey);
+      omdbUrl.searchParams.set('i', cleanId);
+      omdbUrl.searchParams.set('plot', 'short');
+      const res = await fetch(omdbUrl.toString(), { signal: AbortSignal.timeout(5500) });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          Response?: string;
+          Title?: string;
+          Year?: string;
+          Director?: string;
+          Genre?: string;
+          Runtime?: string;
+          Plot?: string;
+          Poster?: string;
+        };
+        if (data.Response === 'True') {
+          if (data.Title && data.Title !== 'N/A') result.title = data.Title.trim();
+          const yr = Number.parseInt(String(data.Year || ''), 10);
+          if (Number.isFinite(yr) && yr >= 1888 && yr <= 2050) result.year = yr;
+          if (data.Director && data.Director !== 'N/A') result.director = data.Director.trim();
+          if (data.Genre && data.Genre !== 'N/A') result.genre = data.Genre.trim();
+          const rtMatch = String(data.Runtime || '').match(/(\d+)/);
+          if (rtMatch?.[1]) {
+            const rt = Number.parseInt(rtMatch[1], 10);
+            if (Number.isFinite(rt) && rt > 0 && rt <= 2000) result.runtimeMinutes = rt;
+          }
+          if (data.Plot && data.Plot !== 'N/A') result.synopsis = data.Plot.trim();
+          if (data.Poster && data.Poster !== 'N/A' && isSafeHttpUrl(data.Poster)) {
+            result.posterUrl = data.Poster;
+          }
+        }
+      }
+    } catch {
+      // Fall through to IMDb public suggestion endpoint
+    }
+  }
+
+  // 2. Public IMDb suggestion endpoint (no key required) to fill missing title/year/poster
+  if (!result.title || !result.posterUrl) {
+    try {
+      const firstChar = cleanId[0] || 't';
+      const suggestUrl = `https://v3.sg.media-imdb.com/suggestion/${firstChar}/${encodeURIComponent(cleanId)}.json`;
+      const res = await fetch(suggestUrl, {
+        headers: { 'User-Agent': 'DirectorMovieLibrary/1.0' },
+        signal: AbortSignal.timeout(5500),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as {
+          d?: Array<{
+            id?: string;
+            l?: string;
+            y?: number;
+            i?: { imageUrl?: string };
+          }>;
+        };
+        const items = data.d || [];
+        const exact = items.find((item) => item.id?.toLowerCase() === cleanId);
+        const match = exact || items[0];
+        if (match) {
+          if (!result.title && match.l) result.title = match.l.trim();
+          if (!result.year && typeof match.y === 'number') result.year = match.y;
+          if (!result.posterUrl && match.i?.imageUrl && isSafeHttpUrl(match.i.imageUrl)) {
+            result.posterUrl = match.i.imageUrl;
+          }
+        }
+      }
+    } catch {
+      // Ignore network error if OMDb already returned partial data
+    }
+  }
+
+  if (!result.title && !result.posterUrl) return null;
+  return result;
+}
+
 export async function lookupBarcode(barcode: string): Promise<{
   barcode: string;
   detectedTitle: string;
