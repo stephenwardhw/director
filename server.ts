@@ -1059,6 +1059,126 @@ app.post('/api/movies/bulk-platform', authRequired, async (req: AuthenticatedReq
   }
 });
 
+app.post('/api/movies/bulk-posters', authRequired, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const rawIds = Array.isArray(req.body?.movieIds) ? req.body.movieIds : null;
+  if (!rawIds || rawIds.length === 0) {
+    res.status(400).json({ error: 'Please select at least one movie to scan for posters.' });
+    return;
+  }
+  const movieIds = Array.from(
+    new Set<number>(
+      rawIds
+        .map((v: unknown) => Number(v))
+        .filter((n: number) => Number.isInteger(n) && n > 0)
+    )
+  );
+  if (movieIds.length === 0) {
+    res.status(400).json({ error: 'No valid movie IDs were provided.' });
+    return;
+  }
+  if (movieIds.length > 500) {
+    res.status(400).json({ error: 'Please scan 500 movies or fewer at a time.' });
+    return;
+  }
+
+  try {
+    const updatedMovies: unknown[] = [];
+    let notFound = 0;
+    let failed = 0;
+    let cursor = 0;
+    const workerCount = Math.min(6, movieIds.length);
+
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (cursor < movieIds.length) {
+        const idx = cursor++;
+        const movieId = movieIds[idx];
+        if (!movieId) continue;
+
+        try {
+          const existing = await getMovieByIdForUser(userId, movieId);
+          if (!existing) {
+            failed++;
+            continue;
+          }
+
+          const extractedId =
+            extractImdbIdFromInput(existing.imdbId || '') ||
+            extractImdbIdFromInput(existing.imdbUrl || '');
+
+          let foundPoster = '';
+          let foundImdbId = extractedId;
+          let foundImdbUrl = existing.imdbUrl;
+
+          if (extractedId) {
+            const url = await lookupImdbPosterById(extractedId, { bypassCache: true });
+            if (url) foundPoster = sanitizeUrl(url);
+            if (!foundImdbUrl) {
+              foundImdbUrl = `https://www.imdb.com/title/${extractedId}/`;
+            }
+          }
+
+          // Fallback to title (+ year) search if no IMDb ID or ID lookup returned no poster
+          if (!foundPoster && existing.title.trim()) {
+            const query = existing.year
+              ? `${existing.title.trim()} ${existing.year}`
+              : existing.title.trim();
+            const matches = await searchImdbByTitle(query);
+            const firstWithPoster = matches.find((m) => m.posterUrl && isSafeHttpUrl(m.posterUrl));
+            if (firstWithPoster) {
+              foundPoster = sanitizeUrl(firstWithPoster.posterUrl);
+              if (!foundImdbId && firstWithPoster.imdbId) {
+                foundImdbId = firstWithPoster.imdbId;
+              }
+              if (!foundImdbUrl && firstWithPoster.imdbUrl) {
+                foundImdbUrl = sanitizeUrl(firstWithPoster.imdbUrl);
+              }
+            }
+          }
+
+          if (!foundPoster) {
+            notFound++;
+            continue;
+          }
+
+          const patch: { posterUrl: string; imdbId?: string; imdbUrl?: string } = {
+            posterUrl: foundPoster,
+          };
+          if (!existing.imdbId && foundImdbId) patch.imdbId = foundImdbId;
+          if (!existing.imdbUrl && foundImdbUrl) patch.imdbUrl = foundImdbUrl;
+
+          const updated = await updateMovie(userId, movieId, patch);
+          if (updated) updatedMovies.push(updated);
+          else failed++;
+        } catch (itemErr) {
+          failed++;
+          logger.error('Bulk poster scan failed for movie', itemErr, { movieId, userId });
+        }
+      }
+    });
+
+    await Promise.all(workers);
+
+    logger.info('Bulk poster scan completed', {
+      userId,
+      requested: movieIds.length,
+      updated: updatedMovies.length,
+      notFound,
+      failed,
+    });
+
+    res.json({
+      updated: updatedMovies.length,
+      notFound,
+      failed,
+      movies: updatedMovies,
+    });
+  } catch (err) {
+    logger.error('Failed bulk poster scan', err, { userId });
+    res.status(500).json({ error: 'Unable to scan posters for selected movies.' });
+  }
+});
+
 // ---------- REVIEWS ----------
 app.get('/api/movies/:id/reviews', authRequired, async (req: AuthenticatedRequest, res) => {
   const movieId = Number(req.params.id);

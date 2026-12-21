@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Check, Disc3, Film, Play, Star, Tv } from 'lucide-react';
 import { safeExternalUrl } from '../lib/api';
 import type { Movie } from '../types';
@@ -30,6 +30,9 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
   onToggleWatched,
 }) => {
   const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [movie.posterUrl]);
   const poster = safeExternalUrl(movie.posterUrl);
   const streamLink = safeExternalUrl(movie.platformUrl);
   const showFallback = !poster || imgFailed;

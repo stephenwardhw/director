@@ -6,6 +6,7 @@ import {
   Disc3,
   ExternalLink,
   Film,
+  Image as ImageIcon,
   LayoutGrid,
   Link2,
   List as ListIcon,
@@ -376,6 +377,38 @@ export default function App() {
     } catch (err) {
       setDataNotice(
         err instanceof ApiError ? err.message : 'Unable to update platform for selected movies.'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const handleBulkPosterRetry = async () => {
+    const ids = Array.from(selectedMovieIds);
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    setDataNotice(`Scanning IMDb posters for ${ids.length} ${ids.length === 1 ? 'movie' : 'movies'}…`);
+    try {
+      const res = await apiRequest<{
+        updated: number;
+        notFound: number;
+        failed: number;
+      }>('/api/movies/bulk-posters', {
+        method: 'POST',
+        body: JSON.stringify({ movieIds: ids }),
+      });
+      await loadLibrary(false);
+      exitSelectMode();
+      const parts = [
+        `Updated posters for ${res.updated} ${res.updated === 1 ? 'movie' : 'movies'}`,
+      ];
+      if (res.notFound > 0) parts.push(`${res.notFound} not found`);
+      if (res.failed > 0) parts.push(`${res.failed} skipped`);
+      setDataNotice(`${parts.join(' · ')}.`);
+      window.setTimeout(() => setDataNotice(null), 5000);
+    } catch (err) {
+      setDataNotice(
+        err instanceof ApiError ? err.message : 'Unable to retry poster scan for selected movies.'
       );
     } finally {
       setBulkBusy(false);
@@ -826,6 +859,22 @@ export default function App() {
                     >
                       Select filtered ({Math.min(filteredMovies.length, 500)})
                     </button>
+                    {(() => {
+                      const missingIds = filteredMovies
+                        .filter((m) => !m.posterUrl.trim())
+                        .slice(0, 500)
+                        .map((m) => m.id);
+                      if (missingIds.length === 0) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedMovieIds(new Set(missingIds))}
+                          className="text-[#f0c078] hover:text-[#f4efe6] underline underline-offset-2 whitespace-nowrap"
+                        >
+                          Select missing posters ({missingIds.length})
+                        </button>
+                      );
+                    })()}
                     {selectedMovieIds.size > 0 && (
                       <button
                         type="button"
@@ -863,6 +912,15 @@ export default function App() {
                       className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
                     >
                       {bulkBusy ? 'Working…' : 'Set Platform'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={bulkBusy || selectedMovieIds.size === 0}
+                      onClick={() => void handleBulkPosterRetry()}
+                      className="min-h-[38px] px-3.5 rounded-lg bg-[#2b221a] border border-[#d4943a]/40 text-[#f0c078] text-xs font-semibold hover:bg-[#3a2e23] disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      {bulkBusy ? 'Scanning…' : 'Retry Posters'}
                     </button>
                     <button
                       type="button"

@@ -188,12 +188,17 @@ export async function searchImdbByTitle(query: string): Promise<ImdbMatch[]> {
 const imdbPosterCache = new Map<string, string>();
 const MAX_IMDB_POSTER_CACHE = 1000;
 
-export async function lookupImdbPosterById(imdbId: string): Promise<string> {
+export async function lookupImdbPosterById(
+  imdbId: string,
+  options?: { bypassCache?: boolean }
+): Promise<string> {
   const cleanId = imdbId.trim().toLowerCase();
   if (!/^tt\d{6,10}$/.test(cleanId)) return '';
 
-  const cached = imdbPosterCache.get(cleanId);
-  if (cached !== undefined) return cached;
+  if (!options?.bypassCache) {
+    const cached = imdbPosterCache.get(cleanId);
+    if (cached !== undefined) return cached;
+  }
 
   let posterUrl = '';
 
