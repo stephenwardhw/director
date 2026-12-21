@@ -18,12 +18,14 @@ import {
   Sparkles,
   Star,
   Tv,
+  Upload,
   Users,
   WifiOff,
 } from 'lucide-react';
 import { AddMovieModal } from './components/AddMovieModal';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthScreen } from './components/AuthScreen';
+import { CsvImportModal } from './components/CsvImportModal';
 import { DirectorIcon } from './components/DirectorIcon';
 import { ListsAndGroupsPanel } from './components/ListsAndGroupsPanel';
 import { MovieDetailModal } from './components/MovieDetailModal';
@@ -133,6 +135,7 @@ export default function App() {
 
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addModalMode, setAddModalMode] = useState<'manual' | 'link' | 'barcode'>('manual');
+  const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
 
@@ -530,6 +533,15 @@ export default function App() {
                   >
                     <Link2 className="w-3.5 h-3.5 text-[#d4943a]" />
                     Share Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCsvModalOpen(true)}
+                    disabled={lists.length === 0}
+                    className="min-h-[40px] px-3 rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                  >
+                    <Upload className="w-3.5 h-3.5 text-[#d4943a]" />
+                    Import CSV
                   </button>
                   <PWAInstallButton />
                 </div>
@@ -964,6 +976,8 @@ export default function App() {
             currentUser={user}
             users={users}
             lists={lists}
+            movies={movies}
+            platforms={platforms}
             incoming={recommendations.incoming}
             sent={recommendations.sent}
             onRefresh={() => loadLibrary(false)}
@@ -1109,6 +1123,15 @@ export default function App() {
           );
         }}
         onRecommendationSent={() => void loadLibrary(false)}
+      />
+
+      <CsvImportModal
+        open={csvModalOpen}
+        lists={lists}
+        platforms={platforms}
+        defaultListId={selectedListId === 'all' ? lists[0]?.id : selectedListId}
+        onClose={() => setCsvModalOpen(false)}
+        onImported={() => loadLibrary(false)}
       />
     </div>
   );

@@ -1,13 +1,15 @@
-import React, { useState } from 'react';
-import { ExternalLink, Film, Plus, Send, Trash2, X } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { Disc3, ExternalLink, Film, Play, Plus, Search, Send, Trash2, Tv, X } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
-import type { MovieList, Recommendation, User } from '../types';
+import type { Movie, MovieList, Platform, Recommendation, User } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface RecommendationsPanelProps {
   currentUser: User;
   users: User[];
   lists: MovieList[];
+  movies: Movie[];
+  platforms: Platform[];
   incoming: Recommendation[];
   sent: Recommendation[];
   onRefresh: () => Promise<void>;
@@ -17,6 +19,8 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   currentUser,
   users,
   lists,
+  movies,
+  platforms,
   incoming,
   sent,
   onRefresh,
@@ -27,13 +31,57 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
 
   const [targetListByRec, setTargetListByRec] = useState<Record<number, number>>({});
   const [toUserId, setToUserId] = useState<string>(otherUsers[0] ? String(otherUsers[0].id) : '');
+
+  // Optional existing library movie picker
+  const [libraryQuery, setLibraryQuery] = useState('');
+  const [selectedLibraryMovie, setSelectedLibraryMovie] = useState<Movie | null>(null);
+
   const [title, setTitle] = useState('');
   const [year, setYear] = useState('');
+  const [platformId, setPlatformId] = useState('');
+  const [platformUrl, setPlatformUrl] = useState('');
+  const [posterUrl, setPosterUrl] = useState('');
+  const [imdbId, setImdbId] = useState('');
+  const [imdbUrl, setImdbUrl] = useState('');
   const [message, setMessage] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recToDelete, setRecToDelete] = useState<Recommendation | null>(null);
+
+  // Deduplicate visible movies by title + year so the picker is easy to scan
+  const uniqueLibraryMovies = useMemo(() => {
+    const q = libraryQuery.trim().toLowerCase();
+    const sorted = [...movies].sort((a, b) => a.title.localeCompare(b.title));
+    if (!q) return sorted.slice(0, 40);
+    return sorted
+      .filter((m) =>
+        `${m.title} ${m.year || ''} ${m.director} ${m.platformName} ${m.listName}`
+          .toLowerCase()
+          .includes(q)
+      )
+      .slice(0, 40);
+  }, [movies, libraryQuery]);
+
+  const applyLibraryMovie = (movie: Movie) => {
+    setSelectedLibraryMovie(movie);
+    setTitle(movie.title);
+    setYear(movie.year ? String(movie.year) : '');
+    setPlatformId(movie.platformId ? String(movie.platformId) : '');
+    setPlatformUrl(movie.platformUrl || '');
+    setPosterUrl(movie.posterUrl || '');
+    setImdbId(movie.imdbId || '');
+    setImdbUrl(movie.imdbUrl || '');
+    setLibraryQuery('');
+  };
+
+  const clearSelectedLibraryMovie = () => {
+    setSelectedLibraryMovie(null);
+    setPosterUrl('');
+    setImdbId('');
+    setImdbUrl('');
+  };
 
   const handleAddToWatchlist = async (rec: Recommendation) => {
     const chosenListId = targetListByRec[rec.id] || targetLists[0]?.id;
@@ -82,11 +130,23 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
           toUserId: Number(toUserId),
           title: title.trim(),
           year: year ? Number(year) : null,
+          platformId: platformId ? Number(platformId) : null,
+          platformUrl: platformUrl.trim(),
+          posterUrl: posterUrl.trim(),
+          imdbId: imdbId.trim(),
+          imdbUrl: imdbUrl.trim(),
           message: message.trim(),
         }),
       });
+      setSelectedLibraryMovie(null);
+      setLibraryQuery('');
       setTitle('');
       setYear('');
+      setPlatformId('');
+      setPlatformUrl('');
+      setPosterUrl('');
+      setImdbId('');
+      setImdbUrl('');
       setMessage('');
       setNotice('Suggestion sent.');
       await onRefresh();
@@ -143,6 +203,10 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
             {pendingIncoming.map((rec) => {
               const poster = safeExternalUrl(rec.posterUrl);
               const imdb = safeExternalUrl(rec.imdbUrl);
+              const streamUrl = safeExternalUrl(rec.platformUrl);
+              const platObj = rec.platformId
+                ? platforms.find((p) => p.id === rec.platformId)
+                : undefined;
               return (
                 <div
                   key={rec.id}
@@ -178,8 +242,33 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                       </div>
                       <p className="mt-1 text-xs text-[#f0c078]">
                         Suggested by {rec.fromUserName}
-                        {rec.platformName ? ` · ${rec.platformName}` : ''}
                       </p>
+                      {(rec.platformName || streamUrl) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#d8cfc0]">
+                          {rec.platformName && (
+                            <span className="inline-flex items-center gap-1.5">
+                              {platObj?.type === 'physical' ? (
+                                <Disc3 className="w-3.5 h-3.5 text-[#c9b79c]" />
+                              ) : (
+                                <Tv className="w-3.5 h-3.5 text-[#d4943a]" />
+                              )}
+                              <span>{rec.platformName}</span>
+                            </span>
+                          )}
+                          {streamUrl && (
+                            <a
+                              href={streamUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[#f0c078] hover:text-[#f4efe6] font-semibold hover:underline"
+                            >
+                              <Play className="w-3 h-3 fill-current" />
+                              Stream
+                              <ExternalLink className="w-3 h-3" />
+                            </a>
+                          )}
+                        </div>
+                      )}
                       {rec.message && (
                         <p className="mt-2 text-sm text-[#d8cfc0] italic">&ldquo;{rec.message}&rdquo;</p>
                       )}
@@ -256,6 +345,90 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                   ))}
                 </select>
               </div>
+
+              {/* Pick from existing database */}
+              {movies.length > 0 && (
+                <div className="space-y-2 rounded-lg bg-[#14110f] border border-[#f4efe6]/10 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label htmlFor="rec-library-search" className="text-xs font-medium text-[#d8cfc0]">
+                      Pick from library (optional)
+                    </label>
+                    {selectedLibraryMovie && (
+                      <button
+                        type="button"
+                        onClick={clearSelectedLibraryMovie}
+                        className="text-[11px] text-[#a59b8b] hover:text-[#f4efe6] underline underline-offset-2"
+                      >
+                        Unlink
+                      </button>
+                    )}
+                  </div>
+
+                  {selectedLibraryMovie ? (
+                    <div className="flex items-center gap-2.5 text-xs text-[#f0c888]">
+                      {safeExternalUrl(selectedLibraryMovie.posterUrl) && (
+                        <img
+                          src={safeExternalUrl(selectedLibraryMovie.posterUrl)!}
+                          alt={selectedLibraryMovie.title}
+                          referrerPolicy="no-referrer"
+                          className="w-8 h-12 rounded object-cover shrink-0 border border-[#f4efe6]/12"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[#f4efe6] truncate">
+                          {selectedLibraryMovie.title}
+                          {selectedLibraryMovie.year ? ` (${selectedLibraryMovie.year})` : ''}
+                        </div>
+                        <div className="text-[11px] text-[#a59b8b] truncate">
+                          {selectedLibraryMovie.listName}
+                          {selectedLibraryMovie.platformName ? ` · ${selectedLibraryMovie.platformName}` : ''}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[#8f8576] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="rec-library-search"
+                          type="search"
+                          value={libraryQuery}
+                          onChange={(e) => setLibraryQuery(e.target.value)}
+                          placeholder="Search saved movies to suggest…"
+                          className="w-full min-h-[38px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 pl-9 pr-3 text-xs text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                        />
+                      </div>
+                      {(libraryQuery.trim().length > 0 || movies.length <= 12) && (
+                        <div className="max-h-40 overflow-y-auto divide-y divide-[#f4efe6]/8 rounded-lg border border-[#f4efe6]/10 bg-[#1a1613]">
+                          {uniqueLibraryMovies.length === 0 ? (
+                            <div className="px-3 py-2.5 text-xs text-[#8f8576]">
+                              No saved movies match &ldquo;{libraryQuery}&rdquo;.
+                            </div>
+                          ) : (
+                            uniqueLibraryMovies.map((m) => (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => applyLibraryMovie(m)}
+                                className="w-full px-3 py-2 text-left hover:bg-[#2a221c] flex items-center justify-between gap-2 transition-colors"
+                              >
+                                <span className="text-xs font-medium text-[#f4efe6] truncate">
+                                  {m.title}
+                                  {m.year ? ` (${m.year})` : ''}
+                                </span>
+                                <span className="text-[11px] text-[#a59b8b] shrink-0 truncate max-w-[140px]">
+                                  {m.platformName || m.listName}
+                                </span>
+                              </button>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2">
                 <div className="col-span-2">
                   <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Movie Title *</label>
@@ -281,6 +454,54 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                   />
                 </div>
               </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label htmlFor="rec-platform" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                    Streaming Platform
+                  </label>
+                  <select
+                    id="rec-platform"
+                    value={platformId}
+                    onChange={(e) => setPlatformId(e.target.value)}
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6]"
+                  >
+                    <option value="">Not specified</option>
+                    {platforms.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <label htmlFor="rec-platform-url" className="block text-xs font-medium text-[#d8cfc0]">
+                      Streaming URL
+                    </label>
+                    {safeExternalUrl(platformUrl) && (
+                      <a
+                        href={safeExternalUrl(platformUrl)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[11px] text-[#f0c078] hover:underline"
+                      >
+                        Test
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    )}
+                  </div>
+                  <input
+                    id="rec-platform-url"
+                    type="url"
+                    value={platformUrl}
+                    onChange={(e) => setPlatformUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Message</label>
                 <textarea
@@ -309,27 +530,45 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
             <p className="text-sm text-[#a59b8b]">You haven&apos;t sent any movie suggestions yet.</p>
           ) : (
             <div className="divide-y divide-[#f4efe6]/8 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
-              {sent.map((rec) => (
-                <div key={rec.id} className="px-4 py-3 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <div className="text-sm font-semibold text-[#f4efe6] truncate">
-                      {rec.title}
-                      {rec.year ? ` (${rec.year})` : ''}
+              {sent.map((rec) => {
+                const streamUrl = safeExternalUrl(rec.platformUrl);
+                return (
+                  <div key={rec.id} className="px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-[#f4efe6] truncate">
+                        {rec.title}
+                        {rec.year ? ` (${rec.year})` : ''}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#a59b8b]">
+                        <span>To {rec.toUserName} · {rec.status}</span>
+                        {rec.platformName && (
+                          <span className="text-[#d8cfc0]">· {rec.platformName}</span>
+                        )}
+                        {streamUrl && (
+                          <a
+                            href={streamUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[#f0c078] hover:text-[#f4efe6] font-medium hover:underline"
+                          >
+                            <Play className="w-3 h-3 fill-current" />
+                            Stream
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
                     </div>
-                    <div className="text-xs text-[#a59b8b]">
-                      To {rec.toUserName} · {rec.status}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setRecToDelete(rec)}
+                      aria-label="Delete suggestion"
+                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#a59b8b] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setRecToDelete(rec)}
-                    aria-label="Delete suggestion"
-                    className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#a59b8b] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

@@ -236,6 +236,20 @@ export async function lookupBarcode(barcode: string): Promise<{
   };
 }
 
+export function extractFirstHttpUrl(rawInput: string): string | null {
+  if (typeof rawInput !== 'string') return null;
+  const matches = rawInput.match(/https?:\/\/[^\s<>"'`]+/gi);
+  if (!matches) return null;
+  for (const candidate of matches) {
+    // Strip common trailing punctuation added by share sheets or sentences
+    const cleaned = candidate.replace(/[.,;!?)>\]]+$/g, '').trim();
+    if (isSafeHttpUrl(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
 export async function parseStreamingShareLink(
   rawUrl: string,
   platforms: Platform[]
@@ -251,11 +265,11 @@ export async function parseStreamingShareLink(
   platformUrl: string;
   matches: ImdbMatch[];
 }> {
-  const trimmed = rawUrl.trim();
-  if (!isSafeHttpUrl(trimmed)) {
-    throw new Error('Please enter a valid http:// or https:// share link.');
+  const extracted = extractFirstHttpUrl(rawUrl);
+  if (!extracted || !isSafeHttpUrl(extracted)) {
+    throw new Error('No valid http:// or https:// URL was found in the pasted text.');
   }
-  const parsed = new URL(trimmed);
+  const parsed = new URL(extracted);
   const host = parsed.hostname.toLowerCase();
 
   let matchedPlatformName = '';
@@ -269,7 +283,7 @@ export async function parseStreamingShareLink(
     ? platforms.find((p) => p.name.toLowerCase() === matchedPlatformName.toLowerCase()) || null
     : null;
 
-  const imdbIdMatch = trimmed.match(/\b(tt\d{7,10})\b/i);
+  const imdbIdMatch = extracted.match(/\b(tt\d{7,10})\b/i);
   const imdbId = imdbIdMatch ? imdbIdMatch[1].toLowerCase() : '';
   const imdbUrl = imdbId ? `https://www.imdb.com/title/${imdbId}/` : '';
 

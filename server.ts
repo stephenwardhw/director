@@ -693,6 +693,104 @@ app.post('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => 
   }
 });
 
+app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res) => {
+  try {
+    const listId = Number(req.body?.listId);
+    const items = Array.isArray(req.body?.movies) ? req.body.movies : null;
+    if (!Number.isInteger(listId) || listId <= 0 || !items) {
+      res.status(400).json({ error: 'A valid target shelf and movie array are required.' });
+      return;
+    }
+    if (items.length === 0) {
+      res.status(400).json({ error: 'No movies were provided to import.' });
+      return;
+    }
+    if (items.length > 500) {
+      res.status(400).json({ error: 'Please import 500 movies or fewer per upload.' });
+      return;
+    }
+    if (!(await canUserSeeList(req.user!.id, listId))) {
+      logger.warn('Bulk CSV import denied for list', { listId, userId: req.user!.id });
+      res.status(403).json({ error: 'You do not have access to that movie shelf.' });
+      return;
+    }
+
+    const platforms = await getAllPlatforms();
+    const platformByName = new Map<string, number>();
+    for (const p of platforms) {
+      platformByName.set(p.name.trim().toLowerCase(), p.id);
+    }
+
+    const created: unknown[] = [];
+    const errors: Array<{ row: number; reason: string }> = [];
+    let skipped = 0;
+
+    for (let i = 0; i < items.length; i++) {
+      const raw = items[i] as Record<string, unknown> | null;
+      const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 255) : '';
+      if (!title) {
+        skipped++;
+        errors.push({ row: i + 1, reason: 'Missing title' });
+        continue;
+      }
+
+      let resolvedPlatformId = parseOptionalInt(raw?.platformId);
+      if (!resolvedPlatformId && typeof raw?.platformName === 'string') {
+        const key = raw.platformName.trim().toLowerCase();
+        if (key && platformByName.has(key)) {
+          resolvedPlatformId = platformByName.get(key) ?? null;
+        }
+      }
+
+      try {
+        const movie = await createMovie(req.user!.id, {
+          listId,
+          title,
+          year: parseOptionalInt(raw?.year),
+          director: typeof raw?.director === 'string' ? raw.director.trim().slice(0, 255) : '',
+          genre: typeof raw?.genre === 'string' ? raw.genre.trim().slice(0, 120) : '',
+          runtimeMinutes: parseOptionalInt(raw?.runtimeMinutes),
+          synopsis: typeof raw?.synopsis === 'string' ? raw.synopsis.trim().slice(0, 2000) : '',
+          posterUrl: sanitizeUrl(raw?.posterUrl),
+          imdbId: typeof raw?.imdbId === 'string' ? raw.imdbId.trim().slice(0, 32) : '',
+          imdbUrl: sanitizeUrl(raw?.imdbUrl),
+          platformId: resolvedPlatformId,
+          platformUrl: sanitizeUrl(raw?.platformUrl),
+          physicalLocation:
+            typeof raw?.physicalLocation === 'string' ? raw.physicalLocation.trim().slice(0, 255) : '',
+          barcode: typeof raw?.barcode === 'string' ? raw.barcode.trim().slice(0, 64) : '',
+          watched: Boolean(raw?.watched),
+        });
+        created.push(movie);
+      } catch (rowErr) {
+        skipped++;
+        errors.push({
+          row: i + 1,
+          reason: rowErr instanceof Error ? rowErr.message : 'Unable to save row',
+        });
+      }
+    }
+
+    logger.info('Bulk movie CSV import completed', {
+      userId: req.user!.id,
+      listId,
+      total: items.length,
+      imported: created.length,
+      skipped,
+    });
+
+    res.status(201).json({
+      imported: created.length,
+      skipped,
+      errors: errors.slice(0, 25),
+      movies: created,
+    });
+  } catch (err) {
+    logger.error('Failed bulk CSV movie import', err, { userId: req.user?.id });
+    res.status(500).json({ error: 'Unable to import CSV movies.' });
+  }
+});
+
 app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   try {
     const id = Number(req.params.id);

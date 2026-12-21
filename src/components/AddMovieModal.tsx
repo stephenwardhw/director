@@ -173,8 +173,8 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       setImdbMatches(res.matches || []);
       setStatusNote(
         res.title
-          ? `Imported details for "${res.title}"${res.platformName ? ` on ${res.platformName}` : ''}. Review and save below.`
-          : 'Saved the link. Enter the movie title below to finish.'
+          ? `Imported details for "${res.title}"${res.platformName ? ` on ${res.platformName}` : ''} and saved the streaming URL. Review and save below.`
+          : 'Extracted the streaming URL. Enter the movie title below to finish.'
       );
       setEntryMode('manual');
     } catch (err) {
@@ -348,15 +348,15 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
             {entryMode === 'link' && !editingMovie && (
               <div className="rounded-xl bg-[#14110f] border border-[#f4efe6]/10 p-4 space-y-3">
                 <p className="text-sm text-[#d8cfc0]">
-                  Paste a share link from Netflix, Prime Video, Apple TV+, Max, Disney+, Hulu, MUBI, Criterion Channel, Letterboxd, or IMDb.
+                  Paste a link or full share text from Netflix, Prime Video, Apple TV+, Max, Disney+, Hulu, MUBI, Criterion Channel, Letterboxd, or IMDb. Any text outside the URL is ignored automatically, and the clean URL is saved to the Streaming URL field.
                 </p>
-                <div className="flex flex-col sm:flex-row gap-2">
-                  <input
-                    type="url"
+                <div className="flex flex-col sm:flex-row gap-2 items-stretch">
+                  <textarea
+                    rows={2}
                     value={shareLinkInput}
                     onChange={(e) => setShareLinkInput(e.target.value)}
-                    placeholder="https://www.netflix.com/title/..."
-                    className="flex-1 min-h-[44px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3.5 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                    placeholder={'Check out this movie! https://www.netflix.com/title/...'}
+                    className="flex-1 min-h-[54px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3.5 py-2.5 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none resize-none"
                   />
                   <button
                     type="button"
