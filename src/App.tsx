@@ -946,31 +946,35 @@ export default function App() {
                     <span className="sm:hidden">Link</span>
                     <span className="hidden sm:inline">Share Link</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setCsvModalOpen(true)}
-                    disabled={lists.length === 0}
-                    className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
-                    <span className="sm:hidden">CSV</span>
-                    <span className="hidden sm:inline">Import CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDuplicatesModalOpen(true)}
-                    disabled={movies.length < 2}
-                    className={`min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg border text-[11px] sm:text-xs font-medium transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                      duplicateGroupCount > 0
-                        ? 'bg-[#2a2117] border-[#d4943a]/50 text-[#f0c078] hover:bg-[#362a1d]'
-                        : 'bg-[#1f1a16] border-[#f4efe6]/14 text-[#f4efe6] hover:bg-[#2b231c]'
-                    }`}
-                  >
-                    <Copy className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
-                    <span className="sm:hidden">Dupes</span>
-                    <span className="hidden sm:inline">Duplicates</span>
-                    {duplicateGroupCount > 0 ? ` (${duplicateGroupCount})` : ''}
-                  </button>
+                  {user.interfaceMode === 'advanced' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setCsvModalOpen(true)}
+                        disabled={lists.length === 0}
+                        className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                      >
+                        <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                        <span className="sm:hidden">CSV</span>
+                        <span className="hidden sm:inline">Import CSV</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDuplicatesModalOpen(true)}
+                        disabled={movies.length < 2}
+                        className={`min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg border text-[11px] sm:text-xs font-medium transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                          duplicateGroupCount > 0
+                            ? 'bg-[#2a2117] border-[#d4943a]/50 text-[#f0c078] hover:bg-[#362a1d]'
+                            : 'bg-[#1f1a16] border-[#f4efe6]/14 text-[#f4efe6] hover:bg-[#2b231c]'
+                        }`}
+                      >
+                        <Copy className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                        <span className="sm:hidden">Dupes</span>
+                        <span className="hidden sm:inline">Duplicates</span>
+                        {duplicateGroupCount > 0 ? ` (${duplicateGroupCount})` : ''}
+                      </button>
+                    </>
+                  )}
                   <PWAInstallButton />
                 </div>
               </div>

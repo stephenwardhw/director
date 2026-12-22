@@ -69,8 +69,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       onUserUpdated(res.user);
       setNotice(
         nextMode === 'advanced'
-          ? 'Switched to Advanced interface. Barcode scanner and More Details are now enabled.'
-          : 'Switched to Basic interface. Barcode scanner and More Details are now hidden.'
+          ? 'Switched to Advanced interface. Barcode scanner, Import CSV, Duplicates, and More Details are now enabled.'
+          : 'Switched to Basic interface. Barcode scanner, Import CSV, Duplicates, and More Details are now hidden.'
       );
     } catch (err) {
       setInterfaceMode(previous);
@@ -238,8 +238,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
             <p className="text-xs text-[#a59b8b] leading-relaxed">
               {interfaceMode === 'basic'
-                ? 'Streamlined view — hides the Barcode entry mode and the More Details section when adding or editing movies.'
-                : 'Full view — shows the Barcode scanner entry mode and the expandable More Details section when adding or editing movies.'}
+                ? 'Streamlined view — hides Barcode scanning, Import CSV, Duplicates, and the More Details section when adding or editing movies.'
+                : 'Full view — shows Barcode scanning, Import CSV, Duplicates, and the expandable More Details section when adding or editing movies.'}
             </p>
           </section>
 
