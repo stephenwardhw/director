@@ -1,6 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ExternalLink, Link2, ScanBarcode, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ExternalLink, Link2, Plus, ScanBarcode, Search, X } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
+import {
+  MAX_GENRE_LENGTH,
+  collectUniqueGenres,
+  formatGenres,
+  mergeGenres,
+  parseGenres,
+} from '../lib/genres';
 import type { ImdbMatch, InterfaceMode, Movie, MovieList, Platform } from '../types';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
@@ -62,6 +69,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
   const [genreMenuOpen, setGenreMenuOpen] = useState(false);
+  const [genreInput, setGenreInput] = useState('');
   const genreContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -85,6 +93,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     setImdbMatches([]);
     setMoreDetailsOpen(false);
     setGenreMenuOpen(false);
+    setGenreInput('');
     setEntryMode(
       editingMovie ? 'manual' : !isAdvanced && initialMode === 'barcode' ? 'manual' : initialMode
     );
@@ -94,7 +103,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       setTitle(editingMovie.title);
       setYear(editingMovie.year ? String(editingMovie.year) : '');
       setDirector(editingMovie.director);
-      setGenre(editingMovie.genre);
+      setGenre(formatGenres(parseGenres(editingMovie.genre)));
       setRuntimeMinutes(editingMovie.runtimeMinutes ? String(editingMovie.runtimeMinutes) : '');
       setSynopsis(editingMovie.synopsis);
       setPosterUrl(editingMovie.posterUrl);
@@ -199,7 +208,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       if (m.title) setTitle(m.title);
       if (m.year) setYear(String(m.year));
       if (m.director) setDirector(m.director);
-      if (m.genre) setGenre(m.genre);
+      if (m.genre) setGenre(formatGenres(parseGenres(m.genre)));
       if (m.runtimeMinutes) setRuntimeMinutes(String(m.runtimeMinutes));
       if (m.synopsis) setSynopsis(m.synopsis);
       if (m.posterUrl) setPosterUrl(m.posterUrl);
@@ -304,6 +313,11 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       setError('Movie title and shelf list are required.');
       return;
     }
+    const finalGenre = formatGenres(mergeGenres(parseGenres(genre), parseGenres(genreInput)));
+    if (finalGenre.length > MAX_GENRE_LENGTH) {
+      setError(`Genres must be ${MAX_GENRE_LENGTH} characters or fewer combined. Remove a genre and try again.`);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -312,7 +326,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
         title: title.trim(),
         year: year ? Number(year) : null,
         director: director.trim(),
-        genre: genre.trim(),
+        genre: finalGenre,
         runtimeMinutes: runtimeMinutes ? Number(runtimeMinutes) : null,
         synopsis: synopsis.trim(),
         posterUrl: posterUrl.trim(),
@@ -550,111 +564,213 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                         ))}
                       </select>
                     </div>
-                    <div ref={genreContainerRef} className="relative">
-                      <label htmlFor="movie-genre" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                        Genre
-                      </label>
-                      <div className="relative">
-                        <input
-                          id="movie-genre"
-                          type="text"
-                          role="combobox"
-                          aria-expanded={genreMenuOpen}
-                          aria-controls="movie-genre-listbox"
-                          aria-autocomplete="list"
-                          autoComplete="off"
-                          value={genre}
-                          onFocus={() => setGenreMenuOpen(true)}
-                          onBlur={() => setGenreMenuOpen(false)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Escape' && genreMenuOpen) {
-                              e.stopPropagation();
-                              setGenreMenuOpen(false);
-                            }
-                          }}
-                          onChange={(e) => {
-                            setGenre(e.target.value);
-                            if (!genreMenuOpen) setGenreMenuOpen(true);
-                          }}
-                          placeholder="Select or type genre…"
-                          className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 pl-3 pr-9 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          aria-label={genreMenuOpen ? 'Hide existing genres' : 'Show existing genres'}
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            setGenreMenuOpen((prev) => !prev);
-                          }}
-                          className="absolute right-0 inset-y-0 w-9 flex items-center justify-center text-[#a59b8b] hover:text-[#f4efe6]"
-                        >
-                          <ChevronDown
-                            className={`w-4 h-4 transition-transform duration-150 ${
-                              genreMenuOpen ? 'rotate-180 text-[#f0c078]' : ''
-                            }`}
-                          />
-                        </button>
-                      </div>
-                      {genreMenuOpen && (() => {
-                        const query = genre.trim().toLowerCase();
-                        const filtered = query
-                          ? existingGenres.filter((g) => g.toLowerCase().includes(query))
-                          : existingGenres;
-                        const exactMatch =
-                          query.length > 0 &&
-                          existingGenres.some((g) => g.toLowerCase() === query);
-                        return (
-                          <div
-                            id="movie-genre-listbox"
-                            role="listbox"
-                            className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-lg bg-[#1f1a16] border border-[#f4efe6]/16 shadow-xl py-1"
-                          >
-                            {filtered.map((g) => {
-                              const isCurrent = g.toLowerCase() === query;
-                              return (
-                                <button
-                                  key={g}
-                                  type="button"
-                                  role="option"
-                                  aria-selected={isCurrent}
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    setGenre(g);
-                                    setGenreMenuOpen(false);
-                                  }}
-                                  className={`w-full px-3 py-2 text-left text-sm transition-colors ${
-                                    isCurrent
-                                      ? 'bg-[#2e241b] text-[#f0c078] font-medium'
-                                      : 'text-[#e8dfcf] hover:bg-[#2a221c]'
-                                  }`}
-                                >
-                                  {g}
-                                </button>
-                              );
-                            })}
-                            {query && !exactMatch && (
-                              <button
-                                type="button"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  setGenre(genre.trim());
-                                  setGenreMenuOpen(false);
-                                }}
-                                className="w-full px-3 py-2 text-left text-xs text-[#f0c078] hover:bg-[#2a221c] border-t border-[#f4efe6]/8"
-                              >
-                                Use new genre: <span className="font-semibold text-[#f4efe6]">"{genre.trim()}"</span>
-                              </button>
-                            )}
-                            {filtered.length === 0 && !query && (
-                              <div className="px-3 py-2 text-xs text-[#8f8576]">
-                                No genres entered yet — type one to add it.
-                              </div>
-                            )}
-                          </div>
+                    {(() => {
+                      const selectedGenres = parseGenres(genre);
+                      const selectedKeys = new Set(selectedGenres.map((g) => g.toLowerCase()));
+                      const allOptions = collectUniqueGenres([...existingGenres, ...selectedGenres]);
+                      const optionKeys = new Set(allOptions.map((g) => g.toLowerCase()));
+                      const query = genreInput.trim().toLowerCase();
+                      const filtered = query
+                        ? allOptions.filter((g) => g.toLowerCase().includes(query))
+                        : allOptions;
+                      const newCandidates = parseGenres(genreInput).filter(
+                        (g) => !optionKeys.has(g.toLowerCase())
+                      );
+
+                      const toggleGenre = (value: string) => {
+                        const key = value.toLowerCase();
+                        const next = selectedKeys.has(key)
+                          ? selectedGenres.filter((g) => g.toLowerCase() !== key)
+                          : mergeGenres(selectedGenres, [value]);
+                        setGenre(formatGenres(next));
+                      };
+
+                      const optionByKey = new Map(
+                        allOptions.map((g) => [g.toLowerCase(), g])
+                      );
+                      const commitNewFromInput = (raw: string) => {
+                        const additions = parseGenres(raw).map(
+                          (g) => optionByKey.get(g.toLowerCase()) ?? g
                         );
-                      })()}
-                    </div>
+                        if (additions.length === 0) return;
+                        setGenre(formatGenres(mergeGenres(selectedGenres, additions)));
+                        setGenreInput('');
+                      };
+
+                      const combinedLength = formatGenres(
+                        mergeGenres(selectedGenres, parseGenres(genreInput))
+                      ).length;
+
+                      return (
+                        <div ref={genreContainerRef} className="relative">
+                          <label htmlFor="movie-genre" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                            Genres
+                          </label>
+                          <div className="relative">
+                            <input
+                              id="movie-genre"
+                              type="text"
+                              role="combobox"
+                              aria-expanded={genreMenuOpen}
+                              aria-controls="movie-genre-listbox"
+                              aria-autocomplete="list"
+                              autoComplete="off"
+                              value={genreInput}
+                              onFocus={() => setGenreMenuOpen(true)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape' && genreMenuOpen) {
+                                  e.stopPropagation();
+                                  setGenreMenuOpen(false);
+                                } else if (e.key === 'Enter') {
+                                  if (genreInput.trim()) {
+                                    e.preventDefault();
+                                    commitNewFromInput(genreInput);
+                                    setGenreMenuOpen(true);
+                                  } else if (genreMenuOpen) {
+                                    e.preventDefault();
+                                    setGenreMenuOpen(false);
+                                  }
+                                } else if (
+                                  e.key === 'Backspace' &&
+                                  !genreInput &&
+                                  selectedGenres.length > 0
+                                ) {
+                                  setGenre(formatGenres(selectedGenres.slice(0, -1)));
+                                }
+                              }}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val.includes(',')) {
+                                  const lastComma = val.lastIndexOf(',');
+                                  commitNewFromInput(val.slice(0, lastComma));
+                                  setGenreInput(val.slice(lastComma + 1).trimStart());
+                                } else {
+                                  setGenreInput(val);
+                                }
+                                if (!genreMenuOpen) setGenreMenuOpen(true);
+                              }}
+                              placeholder={
+                                selectedGenres.length > 0
+                                  ? 'Filter or add genre…'
+                                  : 'Select or type genres…'
+                              }
+                              className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 pl-3 pr-9 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              tabIndex={-1}
+                              aria-label={genreMenuOpen ? 'Hide genre options' : 'Show genre options'}
+                              onClick={() => setGenreMenuOpen((prev) => !prev)}
+                              className="absolute right-0 inset-y-0 w-9 flex items-center justify-center text-[#a59b8b] hover:text-[#f4efe6]"
+                            >
+                              <ChevronDown
+                                className={`w-4 h-4 transition-transform duration-150 ${
+                                  genreMenuOpen ? 'rotate-180 text-[#f0c078]' : ''
+                                }`}
+                              />
+                            </button>
+                          </div>
+
+                          {genreMenuOpen && (
+                            <div
+                              id="movie-genre-listbox"
+                              role="listbox"
+                              aria-multiselectable="true"
+                              className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-lg bg-[#1f1a16] border border-[#f4efe6]/16 shadow-xl py-1"
+                            >
+                              {filtered.map((g) => {
+                                const isChecked = selectedKeys.has(g.toLowerCase());
+                                return (
+                                  <button
+                                    key={g}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isChecked}
+                                    onClick={() => toggleGenre(g)}
+                                    className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2.5 transition-colors ${
+                                      isChecked
+                                        ? 'bg-[#2e241b] text-[#f4efe6] font-medium'
+                                        : 'text-[#e8dfcf] hover:bg-[#2a221c]'
+                                    }`}
+                                  >
+                                    <span
+                                      className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors ${
+                                        isChecked
+                                          ? 'bg-[#d4943a] border-[#d4943a] text-[#14110f]'
+                                          : 'border-[#f4efe6]/28 bg-[#14110f]'
+                                      }`}
+                                      aria-hidden="true"
+                                    >
+                                      {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                                    </span>
+                                    <span className="truncate">{g}</span>
+                                  </button>
+                                );
+                              })}
+                              {newCandidates.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => commitNewFromInput(newCandidates.join(', '))}
+                                  className="w-full px-3 py-2 text-left text-xs text-[#f0c078] hover:bg-[#2a221c] border-t border-[#f4efe6]/8 flex items-center gap-2"
+                                >
+                                  <Plus className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="truncate">
+                                    Add {newCandidates.length > 1 ? 'genres' : 'genre'}:{' '}
+                                    <span className="font-semibold text-[#f4efe6]">
+                                      {newCandidates.map((c) => `"${c}"`).join(', ')}
+                                    </span>
+                                  </span>
+                                </button>
+                              )}
+                              {filtered.length === 0 && newCandidates.length === 0 && (
+                                <div className="px-3 py-2 text-xs text-[#8f8576]">
+                                  No genres entered yet — type one and press Enter.
+                                </div>
+                              )}
+                              <div className="px-3 py-1.5 border-t border-[#f4efe6]/8 flex items-center justify-between text-[11px] text-[#8f8576]">
+                                <span>
+                                  {selectedGenres.length} selected
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setGenreMenuOpen(false)}
+                                  className="text-[#f0c078] hover:underline font-medium"
+                                >
+                                  Done
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {selectedGenres.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {selectedGenres.map((g) => (
+                                <span
+                                  key={g}
+                                  className="inline-flex items-center gap-1 rounded bg-[#2b221a] border border-[#d4943a]/30 pl-2 pr-1 py-0.5 text-xs text-[#f0c078]"
+                                >
+                                  <span className="max-w-[140px] truncate">{g}</span>
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove genre ${g}`}
+                                    onClick={() => toggleGenre(g)}
+                                    className="rounded p-0.5 text-[#a59b8b] hover:text-[#f4efe6] hover:bg-[#3b2e23] transition-colors"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {combinedLength > MAX_GENRE_LENGTH && (
+                            <p className="mt-1 text-[11px] text-[#f0a29a]">
+                              Combined genres exceed {MAX_GENRE_LENGTH} characters ({combinedLength}/{MAX_GENRE_LENGTH}).
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>

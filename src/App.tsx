@@ -49,6 +49,7 @@ import { ProfileModal } from './components/ProfileModal';
 import { RecommendationsPanel } from './components/RecommendationsPanel';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { ApiError, apiRequest, safeExternalUrl, setSessionToken } from './lib/api';
+import { collectUniqueGenres, parseGenres } from './lib/genres';
 import { loadOfflineSnapshot, saveOfflineSnapshot } from './lib/offlineCache';
 import type {
   BootstrapInfo,
@@ -651,21 +652,15 @@ export default function App() {
     });
   }, [lists, ownershipFilter, selectedListId]);
 
-  const availableGenres = useMemo(() => {
-    const set = new Set<string>(STANDARD_GENRES);
-    for (const m of movies) {
-      if (m.genre.trim()) set.add(m.genre.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [movies]);
+  const availableGenres = useMemo(
+    () => collectUniqueGenres([...STANDARD_GENRES, ...movies.map((m) => m.genre)]),
+    [movies]
+  );
 
-  const libraryGenres = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of movies) {
-      if (m.genre.trim()) set.add(m.genre.trim());
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [movies]);
+  const libraryGenres = useMemo(
+    () => collectUniqueGenres(movies.map((m) => m.genre)),
+    [movies]
+  );
 
   const filteredMovies = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -673,11 +668,11 @@ export default function App() {
       if (selectedListId !== 'all' && m.listId !== selectedListId) return false;
       if (watchFilter === 'watched' && !m.watched) return false;
       if (watchFilter === 'unwatched' && m.watched) return false;
-      if (genreFilter === '__none__' && m.genre.trim() !== '') return false;
+      if (genreFilter === '__none__' && parseGenres(m.genre).length > 0) return false;
       if (
         genreFilter !== 'all' &&
         genreFilter !== '__none__' &&
-        m.genre.trim().toLowerCase() !== genreFilter.toLowerCase()
+        !parseGenres(m.genre).some((g) => g.toLowerCase() === genreFilter.toLowerCase())
       ) {
         return false;
       }
