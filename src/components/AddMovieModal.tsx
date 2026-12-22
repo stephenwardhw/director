@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ExternalLink, Link2, ScanBarcode, Search, X } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
 import type { ImdbMatch, InterfaceMode, Movie, MovieList, Platform } from '../types';
@@ -8,6 +8,7 @@ interface AddMovieModalProps {
   open: boolean;
   lists: MovieList[];
   platforms: Platform[];
+  existingGenres?: string[];
   defaultListId?: number | null;
   initialMode?: 'manual' | 'link' | 'barcode';
   interfaceMode?: InterfaceMode;
@@ -20,6 +21,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   open,
   lists,
   platforms,
+  existingGenres = [],
   defaultListId,
   initialMode = 'manual',
   interfaceMode = 'basic',
@@ -59,6 +61,22 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
+  const [genreMenuOpen, setGenreMenuOpen] = useState(false);
+  const genreContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!genreMenuOpen) return;
+    const handleOutside = (event: PointerEvent) => {
+      if (
+        genreContainerRef.current &&
+        !genreContainerRef.current.contains(event.target as Node)
+      ) {
+        setGenreMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [genreMenuOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,6 +84,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     setStatusNote(null);
     setImdbMatches([]);
     setMoreDetailsOpen(false);
+    setGenreMenuOpen(false);
     setEntryMode(
       editingMovie ? 'manual' : !isAdvanced && initialMode === 'barcode' ? 'manual' : initialMode
     );
@@ -531,18 +550,110 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                         ))}
                       </select>
                     </div>
-                    <div>
+                    <div ref={genreContainerRef} className="relative">
                       <label htmlFor="movie-genre" className="block text-xs font-medium text-[#d8cfc0] mb-1">
                         Genre
                       </label>
-                      <input
-                        id="movie-genre"
-                        type="text"
-                        value={genre}
-                        onChange={(e) => setGenre(e.target.value)}
-                        placeholder="Drama, Sci-Fi, Noir…"
-                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                      />
+                      <div className="relative">
+                        <input
+                          id="movie-genre"
+                          type="text"
+                          role="combobox"
+                          aria-expanded={genreMenuOpen}
+                          aria-controls="movie-genre-listbox"
+                          aria-autocomplete="list"
+                          autoComplete="off"
+                          value={genre}
+                          onFocus={() => setGenreMenuOpen(true)}
+                          onBlur={() => setGenreMenuOpen(false)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape' && genreMenuOpen) {
+                              e.stopPropagation();
+                              setGenreMenuOpen(false);
+                            }
+                          }}
+                          onChange={(e) => {
+                            setGenre(e.target.value);
+                            if (!genreMenuOpen) setGenreMenuOpen(true);
+                          }}
+                          placeholder="Select or type genre…"
+                          className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 pl-3 pr-9 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          aria-label={genreMenuOpen ? 'Hide existing genres' : 'Show existing genres'}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setGenreMenuOpen((prev) => !prev);
+                          }}
+                          className="absolute right-0 inset-y-0 w-9 flex items-center justify-center text-[#a59b8b] hover:text-[#f4efe6]"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform duration-150 ${
+                              genreMenuOpen ? 'rotate-180 text-[#f0c078]' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                      {genreMenuOpen && (() => {
+                        const query = genre.trim().toLowerCase();
+                        const filtered = query
+                          ? existingGenres.filter((g) => g.toLowerCase().includes(query))
+                          : existingGenres;
+                        const exactMatch =
+                          query.length > 0 &&
+                          existingGenres.some((g) => g.toLowerCase() === query);
+                        return (
+                          <div
+                            id="movie-genre-listbox"
+                            role="listbox"
+                            className="absolute z-30 left-0 right-0 mt-1 max-h-48 overflow-y-auto rounded-lg bg-[#1f1a16] border border-[#f4efe6]/16 shadow-xl py-1"
+                          >
+                            {filtered.map((g) => {
+                              const isCurrent = g.toLowerCase() === query;
+                              return (
+                                <button
+                                  key={g}
+                                  type="button"
+                                  role="option"
+                                  aria-selected={isCurrent}
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setGenre(g);
+                                    setGenreMenuOpen(false);
+                                  }}
+                                  className={`w-full px-3 py-2 text-left text-sm transition-colors ${
+                                    isCurrent
+                                      ? 'bg-[#2e241b] text-[#f0c078] font-medium'
+                                      : 'text-[#e8dfcf] hover:bg-[#2a221c]'
+                                  }`}
+                                >
+                                  {g}
+                                </button>
+                              );
+                            })}
+                            {query && !exactMatch && (
+                              <button
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  setGenre(genre.trim());
+                                  setGenreMenuOpen(false);
+                                }}
+                                className="w-full px-3 py-2 text-left text-xs text-[#f0c078] hover:bg-[#2a221c] border-t border-[#f4efe6]/8"
+                              >
+                                Use new genre: <span className="font-semibold text-[#f4efe6]">"{genre.trim()}"</span>
+                              </button>
+                            )}
+                            {filtered.length === 0 && !query && (
+                              <div className="px-3 py-2 text-xs text-[#8f8576]">
+                                No genres entered yet — type one to add it.
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>

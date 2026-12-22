@@ -1889,6 +1889,7 @@ export default function App() {
         open={addModalOpen}
         lists={lists}
         platforms={platforms}
+        existingGenres={libraryGenres}
         defaultListId={selectedListId === 'all' ? lists[0]?.id : selectedListId}
         initialMode={addModalMode}
         interfaceMode={user.interfaceMode || 'basic'}
