@@ -13,10 +13,11 @@ export const PWAInstallButton: React.FC = () => {
       <button
         type="button"
         onClick={() => void install()}
-        className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-[#d4943a]/40 bg-[#d4943a]/12 px-3 py-2 text-xs font-medium text-[#f0c078] hover:bg-[#d4943a]/22 transition-colors whitespace-nowrap shrink-0"
+        className="min-h-[32px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-md sm:rounded-lg border border-[#d4943a]/40 bg-[#d4943a]/12 px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-[#f0c078] hover:bg-[#d4943a]/22 transition-colors whitespace-nowrap shrink-0"
       >
         <Download className="w-3.5 h-3.5" />
-        Install App
+        <span className="sm:hidden">Install</span>
+        <span className="hidden sm:inline">Install App</span>
       </button>
     );
   }
@@ -27,10 +28,11 @@ export const PWAInstallButton: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="min-h-[40px] inline-flex items-center gap-2 rounded-lg border border-[#f4efe6]/15 bg-[#1f1a16] px-3 py-2 text-xs font-medium text-[#f4efe6] hover:bg-[#2a231d] transition-colors whitespace-nowrap shrink-0"
+          className="min-h-[32px] sm:min-h-[36px] inline-flex items-center gap-1.5 rounded-md sm:rounded-lg border border-[#f4efe6]/15 bg-[#1f1a16] px-2.5 sm:px-3 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2a231d] transition-colors whitespace-nowrap shrink-0"
         >
           <Download className="w-3.5 h-3.5" />
-          Install App
+          <span className="sm:hidden">Install</span>
+          <span className="hidden sm:inline">Install App</span>
         </button>
 
         {showIOSGuide && (

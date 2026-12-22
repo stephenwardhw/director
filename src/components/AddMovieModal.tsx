@@ -319,7 +319,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   return (
     <>
       <div
-        className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
+        className="fixed inset-0 z-50 pt-safe flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
         role="dialog"
         aria-modal="true"
         aria-label={editingMovie ? 'Edit Movie' : 'Add Movie'}

@@ -744,16 +744,16 @@ export default function App() {
   return (
     <div className="min-h-dvh flex flex-col pb-20 md:pb-10">
       {/* Top Bar Contract: 3 zones — [Brand] — [Nav Links] — [1 Primary Action] */}
-      <header className="sticky top-0 z-30 h-16 border-b border-[#f4efe6]/10 bg-[#14110f]/95 backdrop-blur-md">
-        <div className="max-w-[1440px] mx-auto h-full px-4 sm:px-6 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 pt-safe border-b border-[#f4efe6]/10 bg-[#14110f]/95 backdrop-blur-md">
+        <div className="max-w-[1440px] mx-auto h-12 sm:h-14 md:h-16 px-safe sm:px-6 flex items-center justify-between gap-3 sm:gap-8">
           {/* Zone 1: Brand icon + single-line wordmark */}
           <button
             type="button"
             onClick={() => setActiveTab('shelves')}
-            className="flex items-center gap-2.5 whitespace-nowrap shrink-0 focus-visible:outline-offset-4"
+            className="flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-offset-4"
           >
-            <DirectorIcon className="w-8 h-8 shrink-0" />
-            <span className="font-display text-xl sm:text-2xl tracking-wider uppercase text-[#f4efe6]">
+            <DirectorIcon className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
+            <span className="font-display text-lg sm:text-2xl tracking-wider uppercase text-[#f4efe6]">
               Director
             </span>
           </button>
@@ -813,16 +813,16 @@ export default function App() {
             type="button"
             onClick={() => openAddModal('manual')}
             disabled={lists.length === 0}
-            className="min-h-[40px] px-4 rounded-lg bg-[#d4943a] text-[#14110f] text-xs sm:text-sm font-semibold hover:bg-[#e3a84f] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+            className="min-h-[34px] sm:min-h-[38px] px-2.5 sm:px-4 rounded-md sm:rounded-lg bg-[#d4943a] text-[#14110f] text-xs sm:text-sm font-semibold hover:bg-[#e3a84f] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
           >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
+            <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 stroke-[2.5]" />
             Add Movie
           </button>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 pt-6 sm:pt-8">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 pt-3 sm:pt-6 md:pt-8">
         {(!isOnline || usingCachedData) && (
           <div className="mb-5 rounded-lg border border-[#d4943a]/35 bg-[#d4943a]/10 px-4 py-2.5 text-xs text-[#f0c888] flex items-center gap-2">
             <WifiOff className="w-4 h-4 shrink-0" />
@@ -837,98 +837,103 @@ export default function App() {
         )}
 
         {activeTab === 'shelves' && (
-          <div className="space-y-8">
+          <div className="space-y-5 sm:space-y-8">
             {/* Workspace Toolbar */}
-            <section className="space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-4">
+            <section className="space-y-2.5 sm:space-y-3.5">
+              <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end justify-between gap-2 sm:gap-4">
                 <div>
-                  <h1 className="font-display text-3xl sm:text-4xl tracking-wide text-[#f4efe6]">
+                  <h1 className="font-display text-2xl sm:text-3xl md:text-4xl tracking-wide text-[#f4efe6] leading-tight">
                     Movie Shelves
                   </h1>
-                  <p className="mt-1 text-sm text-[#a59b8b] font-mono tabular-nums">
+                  <p className="mt-0.5 text-xs sm:text-sm text-[#a59b8b] font-mono tabular-nums">
                     {movies.length} {movies.length === 1 ? 'title' : 'titles'} · {lists.length}{' '}
                     {lists.length === 1 ? 'shelf' : 'shelves'} ·{' '}
                     {movies.filter((m) => m.watched).length} watched
                   </p>
                 </div>
 
-                {/* Secondary quick actions */}
-                <div className="flex flex-wrap items-center gap-2">
+                {/* Secondary quick actions — single compact swipe strip on mobile */}
+                <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar sm:flex-wrap sm:overflow-visible -mx-3 px-3 sm:mx-0 sm:px-0">
                   <button
                     type="button"
                     onClick={() => void loadLibrary(true)}
                     disabled={refreshing}
                     title="Refresh to see updates from other users"
-                    className="min-h-[40px] px-3 rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
+                    className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-60"
                   >
-                    <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                    <RefreshCw className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                     Refresh
                   </button>
                   <button
                     type="button"
                     onClick={() => openAddModal('barcode')}
                     disabled={lists.length === 0}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <ScanBarcode className="w-3.5 h-3.5 text-[#d4943a]" />
-                    Scan Box
+                    <ScanBarcode className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                    <span className="sm:hidden">Scan</span>
+                    <span className="hidden sm:inline">Scan Box</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => openAddModal('link')}
                     disabled={lists.length === 0}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <Link2 className="w-3.5 h-3.5 text-[#d4943a]" />
-                    Share Link
+                    <Link2 className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                    <span className="sm:hidden">Link</span>
+                    <span className="hidden sm:inline">Share Link</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setCsvModalOpen(true)}
                     disabled={lists.length === 0}
-                    className="min-h-[40px] px-3 rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
                   >
-                    <Upload className="w-3.5 h-3.5 text-[#d4943a]" />
-                    Import CSV
+                    <Upload className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                    <span className="sm:hidden">CSV</span>
+                    <span className="hidden sm:inline">Import CSV</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => setDuplicatesModalOpen(true)}
                     disabled={movies.length < 2}
-                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                    className={`min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg border text-[11px] sm:text-xs font-medium transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50 ${
                       duplicateGroupCount > 0
                         ? 'bg-[#2a2117] border-[#d4943a]/50 text-[#f0c078] hover:bg-[#362a1d]'
                         : 'bg-[#1f1a16] border-[#f4efe6]/14 text-[#f4efe6] hover:bg-[#2b231c]'
                     }`}
                   >
-                    <Copy className="w-3.5 h-3.5 text-[#d4943a]" />
-                    Duplicates{duplicateGroupCount > 0 ? ` (${duplicateGroupCount})` : ''}
+                    <Copy className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                    <span className="sm:hidden">Dupes</span>
+                    <span className="hidden sm:inline">Duplicates</span>
+                    {duplicateGroupCount > 0 ? ` (${duplicateGroupCount})` : ''}
                   </button>
                   <PWAInstallButton />
                 </div>
               </div>
 
               {/* Search & Filter Row */}
-              <div className="flex flex-col lg:flex-row lg:items-center gap-3">
+              <div className="flex flex-col lg:flex-row lg:items-center gap-2 sm:gap-2.5">
                 <div className="relative flex-1 max-w-md">
-                  <Search className="w-4 h-4 text-[#8f8576] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <Search className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#8f8576] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="search"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search title, director, platform, or shelf location…"
-                    className="w-full min-h-[42px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 pl-10 pr-3 text-sm text-[#f4efe6] placeholder:text-[#786e60] focus:border-[#d4943a] focus:outline-none"
+                    placeholder="Search title, director, platform, shelf…"
+                    className="w-full min-h-[36px] sm:min-h-[40px] rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 pl-9 sm:pl-10 pr-3 text-xs sm:text-sm text-[#f4efe6] placeholder:text-[#786e60] focus:border-[#d4943a] focus:outline-none"
                   />
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                   {/* Ownership segmented control */}
-                  <div className="inline-flex items-center p-1 rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
+                  <div className="inline-flex items-center p-0.5 sm:p-1 rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
                     {(
                       [
-                        { id: 'all', label: 'All Shelves' },
-                        { id: 'mine', label: 'My Lists' },
-                        { id: 'shared', label: 'Shared' },
+                        { id: 'all', label: 'All Shelves', shortLabel: 'All' },
+                        { id: 'mine', label: 'My Lists', shortLabel: 'Mine' },
+                        { id: 'shared', label: 'Shared', shortLabel: 'Shared' },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -938,7 +943,7 @@ export default function App() {
                           setOwnershipFilter(opt.id);
                           setSelectedListId('all');
                         }}
-                        className={`min-h-[32px] px-3 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                        className={`min-h-[28px] sm:min-h-[30px] px-2 sm:px-2.5 rounded text-[11px] sm:text-xs font-medium transition-colors whitespace-nowrap ${
                           ownershipFilter === opt.id
                             ? opt.id === 'shared'
                               ? 'bg-[#203636] text-[#9de0e0]'
@@ -946,7 +951,8 @@ export default function App() {
                             : 'text-[#a59b8b] hover:text-[#f4efe6]'
                         }`}
                       >
-                        {opt.label}
+                        <span className="sm:hidden">{opt.shortLabel}</span>
+                        <span className="hidden sm:inline">{opt.label}</span>
                       </button>
                     ))}
                   </div>
@@ -956,7 +962,7 @@ export default function App() {
                     aria-label="Filter by watch status"
                     value={watchFilter}
                     onChange={(e) => setWatchFilter(e.target.value as WatchFilter)}
-                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                    className="min-h-[32px] sm:min-h-[36px] rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
                   >
                     <option value="all">All Status</option>
                     <option value="unwatched">To Watch</option>
@@ -968,7 +974,7 @@ export default function App() {
                     aria-label="Filter by genre"
                     value={genreFilter}
                     onChange={(e) => setGenreFilter(e.target.value)}
-                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                    className="min-h-[32px] sm:min-h-[36px] rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none max-w-[130px] sm:max-w-none"
                   >
                     <option value="all">All Genres</option>
                     <option value="__none__">No genre</option>
@@ -984,7 +990,7 @@ export default function App() {
                     aria-label="Sort movies"
                     value={sortBy}
                     onChange={(e) => handleSortChange(e.target.value as SortOption)}
-                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                    className="min-h-[32px] sm:min-h-[36px] rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none max-w-[138px] sm:max-w-none"
                   >
                     {SORT_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
@@ -1001,11 +1007,11 @@ export default function App() {
                       const val = e.target.value;
                       handlePageSizeChange(val === 'all' ? 'all' : (Number(val) as PageSizeOption));
                     }}
-                    className="min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-3 text-xs font-mono text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                    className="min-h-[32px] sm:min-h-[36px] rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 px-2 sm:px-2.5 text-[11px] sm:text-xs font-mono text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
                   >
                     {PAGE_SIZE_OPTIONS.map((opt) => (
                       <option key={String(opt)} value={String(opt)}>
-                        {opt === 'all' ? 'All movies' : `${opt} / page`}
+                        {opt === 'all' ? 'All' : `${opt}/pg`}
                       </option>
                     ))}
                   </select>
@@ -1016,7 +1022,7 @@ export default function App() {
                     onClick={() =>
                       handlePageSizeChange(pageSize === 'all' ? lastNumericPageSize : 'all')
                     }
-                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap transition-colors ${
+                    className={`min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg border text-[11px] sm:text-xs font-medium whitespace-nowrap transition-colors ${
                       pageSize === 'all'
                         ? 'bg-[#2e241b] border-[#d4943a]/60 text-[#f0c078]'
                         : 'bg-[#1a1613] border-[#f4efe6]/12 text-[#d8cfc0] hover:bg-[#2a221c] hover:text-[#f4efe6]'
@@ -1030,37 +1036,37 @@ export default function App() {
                     type="button"
                     disabled={filteredMovies.length === 0 && !selectMode}
                     onClick={() => (selectMode ? exitSelectMode() : setSelectMode(true))}
-                    className={`min-h-[40px] px-3 rounded-lg border text-xs font-medium whitespace-nowrap inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                    className={`min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg border text-[11px] sm:text-xs font-medium whitespace-nowrap inline-flex items-center gap-1 sm:gap-1.5 transition-colors disabled:opacity-50 ${
                       selectMode
                         ? 'bg-[#2e241b] border-[#d4943a]/70 text-[#f0c078]'
                         : 'bg-[#1a1613] border-[#f4efe6]/12 text-[#d8cfc0] hover:bg-[#2a221c] hover:text-[#f4efe6]'
                     }`}
                   >
-                    <CheckSquare className="w-3.5 h-3.5" />
+                    <CheckSquare className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                     {selectMode ? 'Done' : 'Select'}
                   </button>
 
                   {/* View mode toggle */}
-                  <div className="inline-flex items-center p-1 rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
+                  <div className="inline-flex items-center p-0.5 sm:p-1 rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
                     <button
                       type="button"
                       onClick={() => setViewMode('shelf')}
                       aria-label="Shelf poster view"
-                      className={`min-h-[32px] min-w-[34px] flex items-center justify-center rounded-md transition-colors ${
+                      className={`min-h-[28px] min-w-[30px] sm:min-h-[30px] sm:min-w-[32px] flex items-center justify-center rounded transition-colors ${
                         viewMode === 'shelf' ? 'bg-[#2e241b] text-[#f0c078]' : 'text-[#8f8576] hover:text-[#f4efe6]'
                       }`}
                     >
-                      <LayoutGrid className="w-4 h-4" />
+                      <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setViewMode('list')}
                       aria-label="Catalog list view"
-                      className={`min-h-[32px] min-w-[34px] flex items-center justify-center rounded-md transition-colors ${
+                      className={`min-h-[28px] min-w-[30px] sm:min-h-[30px] sm:min-w-[32px] flex items-center justify-center rounded transition-colors ${
                         viewMode === 'list' ? 'bg-[#2e241b] text-[#f0c078]' : 'text-[#8f8576] hover:text-[#f4efe6]'
                       }`}
                     >
-                      <ListIcon className="w-4 h-4" />
+                      <ListIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </button>
                   </div>
                 </div>
@@ -1068,8 +1074,8 @@ export default function App() {
 
               {/* Bulk Actions Bar */}
               {selectMode && (
-                <div className="rounded-xl bg-[#1f1a16] border border-[#d4943a]/40 px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-xs">
+                <div className="rounded-lg sm:rounded-xl bg-[#1f1a16] border border-[#d4943a]/40 px-3 py-2 sm:px-4 sm:py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2 sm:gap-3">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] sm:text-xs">
                     <span className="font-mono tabular-nums font-semibold text-[#f0c078]">
                       {selectedMovieIds.size} selected
                     </span>
@@ -1115,16 +1121,16 @@ export default function App() {
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <select
                       aria-label="Choose platform for selected movies"
                       value={bulkPlatformId}
                       disabled={bulkBusy || selectedMovieIds.size === 0}
                       onChange={(e) => setBulkPlatformId(e.target.value)}
-                      className="min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                      className="min-h-[32px] sm:min-h-[36px] rounded-md sm:rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
                     >
-                      <option value="">Change platform…</option>
-                      <option value="none">Unassigned (no platform)</option>
+                      <option value="">Platform…</option>
+                      <option value="none">Unassigned</option>
                       {platforms.map((p) => (
                         <option key={p.id} value={String(p.id)}>
                           {p.name} ({p.type})
@@ -1135,7 +1141,7 @@ export default function App() {
                       type="button"
                       disabled={bulkBusy || selectedMovieIds.size === 0 || bulkPlatformId === ''}
                       onClick={() => void handleBulkPlatformChange()}
-                      className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
+                      className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#d4943a] text-[#14110f] text-[11px] sm:text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
                     >
                       {bulkBusy ? 'Working…' : 'Set Platform'}
                     </button>
@@ -1144,9 +1150,9 @@ export default function App() {
                       value={bulkGenre}
                       disabled={bulkBusy || selectedMovieIds.size === 0}
                       onChange={(e) => setBulkGenre(e.target.value)}
-                      className="min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                      className="min-h-[32px] sm:min-h-[36px] rounded-md sm:rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
                     >
-                      <option value="">Change genre…</option>
+                      <option value="">Genre…</option>
                       <option value="__none__">Clear genre</option>
                       {availableGenres.map((g) => (
                         <option key={g} value={g}>
@@ -1163,7 +1169,7 @@ export default function App() {
                         disabled={bulkBusy || selectedMovieIds.size === 0}
                         onChange={(e) => setBulkCustomGenre(e.target.value)}
                         placeholder="Type genre…"
-                        className="min-h-[38px] w-36 rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-xs text-[#f4efe6] placeholder:text-[#786e60] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                        className="min-h-[32px] sm:min-h-[36px] w-32 rounded-md sm:rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-[11px] sm:text-xs text-[#f4efe6] placeholder:text-[#786e60] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
                       />
                     )}
                     <button
@@ -1175,7 +1181,7 @@ export default function App() {
                         (bulkGenre === '__custom__' && !bulkCustomGenre.trim())
                       }
                       onClick={() => void handleBulkGenreChange()}
-                      className="min-h-[38px] px-3.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
+                      className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#d4943a] text-[#14110f] text-[11px] sm:text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50 whitespace-nowrap"
                     >
                       {bulkBusy ? 'Working…' : 'Set Genre'}
                     </button>
@@ -1183,28 +1189,28 @@ export default function App() {
                       type="button"
                       disabled={bulkBusy || selectedMovieIds.size === 0}
                       onClick={() => void handleBulkPosterRetry()}
-                      className="min-h-[38px] px-3.5 rounded-lg bg-[#2b221a] border border-[#d4943a]/40 text-[#f0c078] text-xs font-semibold hover:bg-[#3a2e23] disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#2b221a] border border-[#d4943a]/40 text-[#f0c078] text-[11px] sm:text-xs font-semibold hover:bg-[#3a2e23] disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
                     >
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      {bulkBusy ? 'Scanning…' : 'Retry Posters'}
+                      <ImageIcon className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                      {bulkBusy ? 'Scanning…' : 'Posters'}
                     </button>
                     <button
                       type="button"
                       disabled={bulkBusy || selectedMovieIds.size === 0}
                       onClick={() => setBulkDeleteConfirmOpen(true)}
-                      className="min-h-[38px] px-3.5 rounded-lg bg-[#a62d2d] text-white text-xs font-semibold hover:bg-[#be3737] disabled:opacity-50 inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#a62d2d] text-white text-[11px] sm:text-xs font-semibold hover:bg-[#be3737] disabled:opacity-50 inline-flex items-center gap-1 whitespace-nowrap"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      Delete Selected
+                      <Trash2 className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
+                      Delete
                     </button>
                     <button
                       type="button"
                       disabled={bulkBusy}
                       onClick={exitSelectMode}
                       aria-label="Exit bulk selection mode"
-                      className="min-h-[38px] min-w-[38px] rounded-lg bg-[#2a231d] text-[#d8cfc0] hover:bg-[#3a2f26] flex items-center justify-center"
+                      className="min-h-[32px] min-w-[32px] sm:min-h-[36px] sm:min-w-[36px] rounded-md sm:rounded-lg bg-[#2a231d] text-[#d8cfc0] hover:bg-[#3a2f26] flex items-center justify-center"
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     </button>
                   </div>
                 </div>
@@ -1213,11 +1219,11 @@ export default function App() {
 
             {/* Shelf Filter Chips (interactive jump buttons) */}
             {lists.length > 1 && (
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar pb-0.5 -mx-3 px-3 sm:mx-0 sm:px-0">
                 <button
                   type="button"
                   onClick={() => setSelectedListId('all')}
-                  className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                  className={`min-h-[28px] sm:min-h-[32px] px-2.5 sm:px-3 rounded-md sm:rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 border transition-colors ${
                     selectedListId === 'all'
                       ? 'bg-[#2e241b] border-[#d4943a]/50 text-[#f4efe6]'
                       : 'bg-[#1a1613] border-[#f4efe6]/10 text-[#a59b8b] hover:text-[#f4efe6]'
@@ -1238,7 +1244,7 @@ export default function App() {
                       key={l.id}
                       type="button"
                       onClick={() => setSelectedListId(l.id)}
-                      className={`min-h-[34px] px-3 rounded-lg text-xs font-medium whitespace-nowrap shrink-0 border inline-flex items-center gap-1.5 transition-colors ${
+                      className={`min-h-[28px] sm:min-h-[32px] px-2.5 sm:px-3 rounded-md sm:rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 border inline-flex items-center gap-1 transition-colors ${
                         selectedListId === l.id
                           ? l.isSharedWithMe
                             ? 'bg-[#203636] border-[#5ea3a3]/70 text-[#d8f4f4]'

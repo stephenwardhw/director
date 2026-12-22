@@ -21,7 +21,7 @@
       radial-gradient(ellipse 90% 45% at 50% -10%, rgba(212, 148, 58, 0.08), transparent 65%),
       linear-gradient(180deg, #161210 0%, #120f0d 100%);
     color: #f4efe6;
-    overflow-x: hidden;
+    overflow-x: clip;
   }
 
   *:focus-visible {
@@ -94,8 +94,26 @@
   );
 }
 
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
 .pb-safe {
-  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom, 0px));
+}
+
+.px-safe {
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 .tabular-nums {
