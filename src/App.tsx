@@ -435,9 +435,12 @@ export default function App() {
       });
       setMovies((prev) => prev.map((m) => (m.id === movie.id ? res.movie : m)));
       if (detailMovie?.id === movie.id) setDetailMovie(res.movie);
+      const memberListIds = new Set(
+        movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId]
+      );
       setLists((prev) =>
         prev.map((l) =>
-          l.id === movie.listId
+          memberListIds.has(l.id)
             ? {
                 ...l,
                 watchedCount: Math.max(0, l.watchedCount + (nextWatched ? 1 : -1)),
@@ -665,7 +668,8 @@ export default function App() {
   const filteredMovies = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = movies.filter((m) => {
-      if (selectedListId !== 'all' && m.listId !== selectedListId) return false;
+      const movieListIds = m.listIds && m.listIds.length > 0 ? m.listIds : [m.listId];
+      if (selectedListId !== 'all' && !movieListIds.includes(selectedListId)) return false;
       if (watchFilter === 'watched' && !m.watched) return false;
       if (watchFilter === 'unwatched' && m.watched) return false;
       if (genreFilter === '__none__' && parseGenres(m.genre).length > 0) return false;
@@ -1397,7 +1401,9 @@ export default function App() {
               <div className="space-y-4 sm:space-y-12">
                 {filteredLists.map((list) => {
                   const isCollapsed = collapsedShelfIds.has(list.id);
-                  const shelfMovies = filteredMovies.filter((m) => m.listId === list.id);
+                  const shelfMovies = filteredMovies.filter((m) =>
+                    (m.listIds && m.listIds.length > 0 ? m.listIds : [m.listId]).includes(list.id)
+                  );
                   const totalShelfPages =
                     pageSize === 'all' ? 1 : Math.max(1, Math.ceil(shelfMovies.length / pageSize));
                   const currentShelfPage = Math.min(
@@ -1613,7 +1619,14 @@ export default function App() {
                     <tbody className="divide-y divide-[#f4efe6]/8">
                       {paginatedListViewMovies.map((m) => {
                         const platLink = safeExternalUrl(m.platformUrl);
-                        const isShared = lists.find((l) => l.id === m.listId)?.isSharedWithMe;
+                        const memberIds = m.listIds && m.listIds.length > 0 ? m.listIds : [m.listId];
+                        const isShared = memberIds.some(
+                          (lid) => lists.find((l) => l.id === lid)?.isSharedWithMe
+                        );
+                        const shelfLabel =
+                          m.listNames && m.listNames.length > 0
+                            ? m.listNames.join(', ')
+                            : m.listName;
                         const isSelected = selectedMovieIds.has(m.id);
                         return (
                           <tr
@@ -1670,7 +1683,7 @@ export default function App() {
                               </div>
                             </td>
                             <td className={`py-2.5 px-4 hidden sm:table-cell text-xs ${isShared ? 'text-[#8ad0d0]' : 'text-[#b8ae9e]'}`}>
-                              {m.listName}{isShared ? ' · Shared' : ''}
+                              {shelfLabel}{isShared ? ' · Shared' : ''}
                             </td>
                             <td className="py-2.5 px-4 hidden md:table-cell text-xs text-[#d8cfc0]">
                               <div className="inline-flex items-center gap-1.5">

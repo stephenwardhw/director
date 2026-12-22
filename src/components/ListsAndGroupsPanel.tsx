@@ -556,7 +556,7 @@ export const ListsAndGroupsPanel: React.FC<ListsAndGroupsPanelProps> = ({
         title={deleteTarget?.kind === 'list' ? 'Delete Movie List' : 'Delete Group'}
         description={
           deleteTarget?.kind === 'list'
-            ? `Permanently delete "${deleteTarget.item.name}" and all ${deleteTarget.item.movieCount} movies stored inside it?`
+            ? `Delete "${deleteTarget.item.name}"? Movies stored only in this list (${deleteTarget.item.movieCount} total listed) will be permanently deleted; movies also on other shelves will stay there.`
             : `Permanently delete the group "${deleteTarget?.item.name}"? Lists shared with this group will stop being shared with its members.`
         }
         busy={busy}

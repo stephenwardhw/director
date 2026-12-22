@@ -40,7 +40,10 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   const [entryMode, setEntryMode] = useState<'manual' | 'link' | 'barcode'>(
     !isAdvanced && initialMode === 'barcode' ? 'manual' : initialMode
   );
-  const [listId, setListId] = useState<number>(defaultListId || lists[0]?.id || 0);
+  const [selectedListIds, setSelectedListIds] = useState<number[]>(() => {
+    const fallback = defaultListId || lists[0]?.id;
+    return fallback ? [fallback] : [];
+  });
   const [title, setTitle] = useState('');
   const [year, setYear] = useState('');
   const [director, setDirector] = useState('');
@@ -70,7 +73,9 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   const [moreDetailsOpen, setMoreDetailsOpen] = useState(false);
   const [genreMenuOpen, setGenreMenuOpen] = useState(false);
   const [genreInput, setGenreInput] = useState('');
+  const [listsMenuOpen, setListsMenuOpen] = useState(false);
   const genreContainerRef = useRef<HTMLDivElement | null>(null);
+  const listsContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!genreMenuOpen) return;
@@ -87,6 +92,20 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   }, [genreMenuOpen]);
 
   useEffect(() => {
+    if (!listsMenuOpen) return;
+    const handleOutside = (event: PointerEvent) => {
+      if (
+        listsContainerRef.current &&
+        !listsContainerRef.current.contains(event.target as Node)
+      ) {
+        setListsMenuOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', handleOutside);
+    return () => document.removeEventListener('pointerdown', handleOutside);
+  }, [listsMenuOpen]);
+
+  useEffect(() => {
     if (!open) return;
     setError(null);
     setStatusNote(null);
@@ -94,12 +113,19 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     setMoreDetailsOpen(false);
     setGenreMenuOpen(false);
     setGenreInput('');
+    setListsMenuOpen(false);
     setEntryMode(
       editingMovie ? 'manual' : !isAdvanced && initialMode === 'barcode' ? 'manual' : initialMode
     );
 
     if (editingMovie) {
-      setListId(editingMovie.listId);
+      const initialIds =
+        editingMovie.listIds && editingMovie.listIds.length > 0
+          ? Array.from(new Set(editingMovie.listIds))
+          : editingMovie.listId
+            ? [editingMovie.listId]
+            : [];
+      setSelectedListIds(initialIds);
       setTitle(editingMovie.title);
       setYear(editingMovie.year ? String(editingMovie.year) : '');
       setDirector(editingMovie.director);
@@ -115,7 +141,8 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       setBarcode(editingMovie.barcode);
       setWatched(editingMovie.watched);
     } else {
-      setListId(defaultListId || lists[0]?.id || 0);
+      const fallback = defaultListId || lists[0]?.id;
+      setSelectedListIds(fallback ? [fallback] : []);
       setTitle('');
       setYear('');
       setDirector('');
@@ -309,8 +336,8 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim() || !listId) {
-      setError('Movie title and shelf list are required.');
+    if (!title.trim() || selectedListIds.length === 0) {
+      setError('Movie title and at least one shelf list are required.');
       return;
     }
     const finalGenre = formatGenres(mergeGenres(parseGenres(genre), parseGenres(genreInput)));
@@ -322,7 +349,8 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     setError(null);
     try {
       const payload = {
-        listId: Number(listId),
+        listId: selectedListIds[0],
+        listIds: selectedListIds,
         title: title.trim(),
         year: year ? Number(year) : null,
         director: director.trim(),
@@ -547,23 +575,152 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label htmlFor="movie-list" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                        Shelf List *
-                      </label>
-                      <select
-                        id="movie-list"
-                        value={listId}
-                        onChange={(e) => setListId(Number(e.target.value))}
-                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
-                      >
-                        {lists.map((l) => (
-                          <option key={l.id} value={l.id}>
-                            {l.name}{l.isSharedWithMe ? ' (Shared)' : ''}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
+                    {(() => {
+                      const listMap = new Map(lists.map((l) => [l.id, l]));
+                      const selectedListSet = new Set(selectedListIds);
+                      const selectedLists = selectedListIds
+                        .map((id) => listMap.get(id))
+                        .filter((l): l is MovieList => Boolean(l));
+
+                      const toggleListId = (id: number) => {
+                        setSelectedListIds((prev) => {
+                          if (prev.includes(id)) {
+                            if (prev.length <= 1) return prev;
+                            return prev.filter((x) => x !== id);
+                          }
+                          return [...prev, id];
+                        });
+                      };
+
+                      const summaryLabel =
+                        selectedLists.length === 0
+                          ? 'Select shelf lists…'
+                          : selectedLists.length === 1
+                            ? `${selectedLists[0].name}${selectedLists[0].isSharedWithMe ? ' (Shared)' : ''}`
+                            : `${selectedLists.length} lists selected`;
+
+                      return (
+                        <div ref={listsContainerRef} className="relative">
+                          <label htmlFor="movie-lists-trigger" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                            Shelf Lists *
+                          </label>
+                          <button
+                            id="movie-lists-trigger"
+                            type="button"
+                            aria-haspopup="listbox"
+                            aria-expanded={listsMenuOpen}
+                            aria-controls="movie-lists-listbox"
+                            onClick={() => setListsMenuOpen((prev) => !prev)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape' && listsMenuOpen) {
+                                e.stopPropagation();
+                                setListsMenuOpen(false);
+                              }
+                            }}
+                            className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 pl-3 pr-2.5 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none flex items-center justify-between gap-2 text-left"
+                          >
+                            <span className={`truncate ${selectedLists.length === 0 ? 'text-[#6f665a]' : ''}`}>
+                              {summaryLabel}
+                            </span>
+                            <ChevronDown
+                              className={`w-4 h-4 shrink-0 text-[#a59b8b] transition-transform duration-150 ${
+                                listsMenuOpen ? 'rotate-180 text-[#f0c078]' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {listsMenuOpen && (
+                            <div
+                              id="movie-lists-listbox"
+                              role="listbox"
+                              aria-multiselectable="true"
+                              className="absolute z-30 left-0 right-0 mt-1 max-h-56 overflow-y-auto rounded-lg bg-[#1f1a16] border border-[#f4efe6]/16 shadow-xl py-1"
+                            >
+                              {lists.map((l) => {
+                                const isChecked = selectedListSet.has(l.id);
+                                const isOnlySelected = isChecked && selectedListIds.length <= 1;
+                                return (
+                                  <button
+                                    key={l.id}
+                                    type="button"
+                                    role="option"
+                                    aria-selected={isChecked}
+                                    onClick={() => toggleListId(l.id)}
+                                    title={isOnlySelected ? 'A movie must belong to at least one list' : undefined}
+                                    className={`w-full px-3 py-2 text-left text-sm flex items-center gap-2.5 transition-colors ${
+                                      isChecked
+                                        ? l.isSharedWithMe
+                                          ? 'bg-[#1f2c2c] text-[#d8f3f3] font-medium'
+                                          : 'bg-[#2e241b] text-[#f4efe6] font-medium'
+                                        : 'text-[#e8dfcf] hover:bg-[#2a221c]'
+                                    } ${isOnlySelected ? 'cursor-default' : ''}`}
+                                  >
+                                    <span
+                                      className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center transition-colors ${
+                                        isChecked
+                                          ? l.isSharedWithMe
+                                            ? 'bg-[#5ea3a3] border-[#5ea3a3] text-[#0d1414]'
+                                            : 'bg-[#d4943a] border-[#d4943a] text-[#14110f]'
+                                          : 'border-[#f4efe6]/28 bg-[#14110f]'
+                                      }`}
+                                      aria-hidden="true"
+                                    >
+                                      {isChecked && <Check className="w-3 h-3 stroke-[3]" />}
+                                    </span>
+                                    <span className="truncate flex-1">{l.name}</span>
+                                    {l.isSharedWithMe && (
+                                      <span className="text-[10px] font-medium text-[#7ec2c2] shrink-0">
+                                        Shared
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                              <div className="px-3 py-1.5 border-t border-[#f4efe6]/8 flex items-center justify-between text-[11px] text-[#8f8576]">
+                                <span>{selectedListIds.length} selected</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setListsMenuOpen(false)}
+                                  className="text-[#f0c078] hover:underline font-medium"
+                                >
+                                  Done
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {selectedLists.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {selectedLists.map((l) => {
+                                const canRemove = selectedLists.length > 1;
+                                return (
+                                  <span
+                                    key={l.id}
+                                    className={`inline-flex items-center gap-1 rounded border py-0.5 text-xs ${
+                                      l.isSharedWithMe
+                                        ? 'bg-[#1c2929] border-[#5ea3a3]/35 text-[#8ad0d0]'
+                                        : 'bg-[#2b221a] border-[#d4943a]/30 text-[#f0c078]'
+                                    } ${canRemove ? 'pl-2 pr-1' : 'px-2'}`}
+                                  >
+                                    <span className="max-w-[140px] truncate">{l.name}</span>
+                                    {canRemove && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Remove from ${l.name}`}
+                                        onClick={() => toggleListId(l.id)}
+                                        className="rounded p-0.5 text-[#a59b8b] hover:text-[#f4efe6] hover:bg-[#3b2e23] transition-colors"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    )}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                     {(() => {
                       const selectedGenres = parseGenres(genre);
                       const selectedKeys = new Set(selectedGenres.map((g) => g.toLowerCase()));

@@ -210,7 +210,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         <div className="w-full sm:max-w-3xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#1a1613] border border-[#f4efe6]/12 shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#f4efe6]/10 shrink-0">
             <span className="text-xs font-medium text-[#b8ae9e] truncate">
-              {movie.listName} · Added by {movie.addedByName}
+              {movie.listNames && movie.listNames.length > 0 ? movie.listNames.join(', ') : movie.listName} · Added by {movie.addedByName}
             </span>
             <button
               type="button"

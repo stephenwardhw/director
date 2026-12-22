@@ -84,6 +84,8 @@ export interface Movie {
   id: number;
   listId: number;
   listName: string;
+  listIds: number[];
+  listNames: string[];
   addedBy: number;
   addedByName: string;
   title: string;

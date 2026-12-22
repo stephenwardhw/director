@@ -316,7 +316,12 @@ export const DuplicatesModal: React.FC<DuplicatesModalProps> = ({
                         {group.movies.map((m) => {
                           const poster = safeExternalUrl(m.posterUrl);
                           const isSelected = selectedIds.has(m.id);
-                          const list = listMap.get(m.listId);
+                          const memberIds = m.listIds && m.listIds.length > 0 ? m.listIds : [m.listId];
+                          const isShared = memberIds.some((lid) => listMap.get(lid)?.isSharedWithMe);
+                          const shelfLabel =
+                            m.listNames && m.listNames.length > 0
+                              ? m.listNames.join(', ')
+                              : m.listName;
                           return (
                             <div
                               key={m.id}
@@ -367,8 +372,8 @@ export const DuplicatesModal: React.FC<DuplicatesModalProps> = ({
                                   )}
                                 </div>
                                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-[#a59b8b]">
-                                  <span className={list?.isSharedWithMe ? 'text-[#8ad0d0]' : ''}>
-                                    {m.listName}{list?.isSharedWithMe ? ' · Shared' : ''}
+                                  <span className={isShared ? 'text-[#8ad0d0]' : ''}>
+                                    {shelfLabel}{isShared ? ' · Shared' : ''}
                                   </span>
                                   <span className="inline-flex items-center gap-1">
                                     {m.platformType === 'physical' ? (

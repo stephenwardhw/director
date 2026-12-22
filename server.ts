@@ -822,21 +822,42 @@ app.get('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => {
   res.json({ movies });
 });
 
+function parseTargetListIds(rawListIds: unknown, rawListId: unknown): number[] {
+  const unique = new Set<number>();
+  if (Array.isArray(rawListIds)) {
+    for (const v of rawListIds) {
+      const n = Number(v);
+      if (Number.isInteger(n) && n > 0) {
+        unique.add(n);
+        if (unique.size >= 50) break;
+      }
+    }
+  }
+  if (unique.size === 0 && rawListId !== undefined && rawListId !== null && rawListId !== '') {
+    const n = Number(rawListId);
+    if (Number.isInteger(n) && n > 0) unique.add(n);
+  }
+  return Array.from(unique);
+}
+
 app.post('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => {
   try {
-    const listId = Number(req.body?.listId);
+    const listIds = parseTargetListIds(req.body?.listIds, req.body?.listId);
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
-    if (!listId || !title) {
-      res.status(400).json({ error: 'Movie title and target shelf are required.' });
+    if (listIds.length === 0 || !title) {
+      res.status(400).json({ error: 'Movie title and at least one target shelf are required.' });
       return;
     }
-    if (!(await canUserSeeList(req.user!.id, listId))) {
-      res.status(403).json({ error: 'You do not have access to that movie list.' });
-      return;
+    for (const targetListId of listIds) {
+      if (!(await canUserSeeList(req.user!.id, targetListId))) {
+        res.status(403).json({ error: 'You do not have access to one or more selected movie lists.' });
+        return;
+      }
     }
 
     const movie = await createMovie(req.user!.id, {
-      listId,
+      listId: listIds[0],
+      listIds,
       title,
       year: parseOptionalInt(req.body?.year),
       director: typeof req.body?.director === 'string' ? req.body.director : '',
@@ -1026,12 +1047,32 @@ app.post('/api/movies/bulk', authRequired, async (req: AuthenticatedRequest, res
 app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   try {
     const id = Number(req.params.id);
-    if (!id) {
+    if (!Number.isInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid movie ID.' });
       return;
     }
     const patch: Record<string, unknown> = {};
-    if (req.body?.listId !== undefined) patch.listId = Number(req.body.listId);
+    if (req.body?.listIds !== undefined) {
+      const listIds = parseTargetListIds(req.body.listIds, undefined);
+      if (listIds.length === 0) {
+        res.status(400).json({ error: 'Select at least one shelf list for this movie.' });
+        return;
+      }
+      for (const targetListId of listIds) {
+        if (!(await canUserSeeList(req.user!.id, targetListId))) {
+          res.status(403).json({ error: 'You do not have access to one or more selected movie lists.' });
+          return;
+        }
+      }
+      patch.listIds = listIds;
+    } else if (req.body?.listId !== undefined) {
+      const targetListId = Number(req.body.listId);
+      if (!Number.isInteger(targetListId) || targetListId <= 0) {
+        res.status(400).json({ error: 'Valid shelf list ID is required.' });
+        return;
+      }
+      patch.listId = targetListId;
+    }
     if (typeof req.body?.title === 'string') patch.title = req.body.title;
     if (req.body?.year !== undefined) patch.year = parseOptionalInt(req.body.year);
     if (typeof req.body?.director === 'string') patch.director = req.body.director;
