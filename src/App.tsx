@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Check,
   CheckSquare,
+  ChevronDown,
   Copy,
   Disc3,
   ExternalLink,
@@ -209,6 +210,50 @@ export default function App() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
+  const [collapsedShelfIds, setCollapsedShelfIds] = useState<Set<number>>(() => {
+    try {
+      const raw = window.localStorage.getItem('director.collapsedShelves');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return new Set(parsed.map((id) => Number(id)).filter((n) => Number.isInteger(n) && n > 0));
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return new Set();
+  });
+
+  const persistCollapsedShelves = (next: Set<number>) => {
+    try {
+      window.localStorage.setItem('director.collapsedShelves', JSON.stringify(Array.from(next)));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const toggleShelfCollapsed = (listId: number) => {
+    setCollapsedShelfIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(listId)) next.delete(listId);
+      else next.add(listId);
+      persistCollapsedShelves(next);
+      return next;
+    });
+  };
+
+  const setAllShelvesCollapsed = (listIds: number[], shouldCollapse: boolean) => {
+    setCollapsedShelfIds((prev) => {
+      const next = new Set(prev);
+      for (const id of listIds) {
+        if (shouldCollapse) next.add(id);
+        else next.delete(id);
+      }
+      persistCollapsedShelves(next);
+      return next;
+    });
+  };
 
   const [selectMode, setSelectMode] = useState(false);
   const [selectedMovieIds, setSelectedMovieIds] = useState<Set<number>>(new Set());
@@ -809,6 +854,18 @@ export default function App() {
                 Admin
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              className={`whitespace-nowrap shrink-0 pb-0.5 border-b-2 transition-colors inline-flex items-center gap-1.5 ${
+                profileModalOpen
+                  ? 'border-[#d4943a] text-[#f4efe6]'
+                  : 'border-transparent text-[#b8ae9e] hover:text-[#f4efe6]'
+              }`}
+            >
+              <UserIcon className="w-3.5 h-3.5" />
+              Profile
+            </button>
           </nav>
 
           {/* Zone 3: Single primary action */}
@@ -1263,6 +1320,24 @@ export default function App() {
                       {l.name}
                     </button>
                   ))}
+                {viewMode === 'shelf' && filteredLists.length > 1 && (() => {
+                  const visibleIds = filteredLists.map((l) => l.id);
+                  const allCollapsed = visibleIds.every((id) => collapsedShelfIds.has(id));
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => setAllShelvesCollapsed(visibleIds, !allCollapsed)}
+                      className="min-h-[28px] sm:min-h-[32px] px-2.5 sm:px-3 rounded-md sm:rounded-lg text-[11px] sm:text-xs font-medium whitespace-nowrap shrink-0 border border-[#f4efe6]/12 bg-[#1a1613] text-[#d8cfc0] hover:text-[#f4efe6] hover:bg-[#26201a] inline-flex items-center gap-1 transition-colors ml-auto"
+                    >
+                      <ChevronDown
+                        className={`w-3.5 h-3.5 transition-transform duration-200 ${
+                          allCollapsed ? '-rotate-90' : ''
+                        }`}
+                      />
+                      {allCollapsed ? 'Expand all' : 'Collapse all'}
+                    </button>
+                  );
+                })()}
               </div>
             )}
 
@@ -1289,8 +1364,9 @@ export default function App() {
                 </button>
               </div>
             ) : viewMode === 'shelf' ? (
-              <div className="space-y-14">
+              <div className="space-y-8 sm:space-y-12">
                 {filteredLists.map((list) => {
+                  const isCollapsed = collapsedShelfIds.has(list.id);
                   const shelfMovies = filteredMovies.filter((m) => m.listId === list.id);
                   const totalShelfPages =
                     pageSize === 'all' ? 1 : Math.max(1, Math.ceil(shelfMovies.length / pageSize));
@@ -1308,40 +1384,57 @@ export default function App() {
                   const rows = chunkArray(visibleShelfMovies, shelfCols);
 
                   return (
-                    <section key={list.id} className="space-y-6">
+                    <section key={list.id} className={isCollapsed ? '' : 'space-y-6'}>
                       {/* Video Store Aisle Plaque Header */}
                       <div
                         className={`flex flex-wrap items-center justify-between gap-3 pb-3 border-b ${
                           list.isSharedWithMe ? 'border-[#5ea3a3]/35' : 'border-[#d4943a]/28'
                         }`}
                       >
-                        <div>
-                          <div className="flex flex-wrap items-baseline gap-3">
-                            <h2
-                              className={`font-display text-2xl sm:text-3xl tracking-wide ${
-                                list.isSharedWithMe ? 'text-[#d8f3f3]' : 'text-[#f4efe6]'
-                              }`}
-                            >
-                              {list.name}
-                            </h2>
-                            <span
-                              className={`text-xs font-medium ${
-                                list.isSharedWithMe ? 'text-[#7ec2c2]' : 'text-[#e3a84f]'
-                              }`}
-                            >
-                              {list.isSharedWithMe
-                                ? list.sharedReason
-                                : list.shareScope === 'private'
-                                  ? 'My Private Shelf'
-                                  : list.sharedReason}
-                            </span>
+                        <button
+                          type="button"
+                          aria-expanded={!isCollapsed}
+                          aria-controls={`shelf-content-${list.id}`}
+                          onClick={() => toggleShelfCollapsed(list.id)}
+                          className="group flex items-start gap-2 text-left min-w-0 flex-1"
+                        >
+                          <ChevronDown
+                            className={`w-5 h-5 mt-1 sm:mt-1.5 shrink-0 transition-transform duration-200 ${
+                              isCollapsed
+                                ? '-rotate-90 text-[#8f8576] group-hover:text-[#f4efe6]'
+                                : list.isSharedWithMe
+                                  ? 'text-[#7ec2c2]'
+                                  : 'text-[#d4943a]'
+                            }`}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                              <h2
+                                className={`font-display text-2xl sm:text-3xl tracking-wide group-hover:opacity-90 ${
+                                  list.isSharedWithMe ? 'text-[#d8f3f3]' : 'text-[#f4efe6]'
+                                }`}
+                              >
+                                {list.name}
+                              </h2>
+                              <span
+                                className={`text-xs font-medium ${
+                                  list.isSharedWithMe ? 'text-[#7ec2c2]' : 'text-[#e3a84f]'
+                                }`}
+                              >
+                                {list.isSharedWithMe
+                                  ? list.sharedReason
+                                  : list.shareScope === 'private'
+                                    ? 'My Private Shelf'
+                                    : list.sharedReason}
+                              </span>
+                            </div>
+                            {!isCollapsed && list.description && (
+                              <p className="mt-1 text-sm text-[#a59b8b]">{list.description}</p>
+                            )}
                           </div>
-                          {list.description && (
-                            <p className="mt-1 text-sm text-[#a59b8b]">{list.description}</p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#a59b8b]">
-                          {selectMode && visibleShelfMovies.length > 0 && (() => {
+                        </button>
+                        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#a59b8b] shrink-0">
+                          {selectMode && !isCollapsed && visibleShelfMovies.length > 0 && (() => {
                             const visibleIds = visibleShelfMovies.map((m) => m.id);
                             const allSelected = visibleIds.every((id) => selectedMovieIds.has(id));
                             return (
@@ -1355,45 +1448,34 @@ export default function App() {
                             );
                           })()}
                           <span>
-                            {pageSize !== 'all' && shelfMovies.length > visibleShelfMovies.length
-                              ? `${visibleShelfMovies.length} of ${shelfMovies.length}`
-                              : shelfMovies.length}{' '}
-                            shown · {list.watchedCount}/{list.movieCount} watched
+                            {isCollapsed
+                              ? `${shelfMovies.length} ${shelfMovies.length === 1 ? 'item' : 'items'} · hidden`
+                              : `${
+                                  pageSize !== 'all' && shelfMovies.length > visibleShelfMovies.length
+                                    ? `${visibleShelfMovies.length} of ${shelfMovies.length}`
+                                    : shelfMovies.length
+                                } shown`}{' '}
+                            · {list.watchedCount}/{list.movieCount} watched
                           </span>
+                          <button
+                            type="button"
+                            onClick={() => toggleShelfCollapsed(list.id)}
+                            aria-label={isCollapsed ? `Expand ${list.name}` : `Collapse ${list.name}`}
+                            className="font-sans min-h-[28px] px-2 rounded-md border border-[#f4efe6]/12 bg-[#1a1613] text-[11px] font-medium text-[#d8cfc0] hover:text-[#f4efe6] hover:bg-[#26201a] transition-colors whitespace-nowrap"
+                          >
+                            {isCollapsed ? 'Expand' : 'Collapse'}
+                          </button>
                         </div>
                       </div>
 
-                      {shelfMovies.length === 0 ? (
-                        <div>
-                          <div className="py-10 text-center text-sm text-[#8f8576]">
-                            {searchQuery || watchFilter !== 'all'
-                              ? 'No movies on this shelf match your current filter.'
-                              : 'This shelf is empty. Add your first movie case.'}
-                          </div>
-                          <div
-                            className={`rental-shelf-plank ${
-                              list.isSharedWithMe ? 'rental-shelf-plank-shared' : ''
-                            }`}
-                            aria-hidden="true"
-                          />
-                        </div>
-                      ) : (
-                        <div className="space-y-10">
-                          {rows.map((row, rowIndex) => (
-                            <div key={`${list.id}-row-${rowIndex}`}>
-                              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-5 gap-y-6 px-1 sm:px-2 pb-3 items-end">
-                                {row.map((movie) => (
-                                  <MovieShelfCard
-                                    key={movie.id}
-                                    movie={movie}
-                                    isSharedShelf={list.isSharedWithMe}
-                                    selectMode={selectMode}
-                                    selected={selectedMovieIds.has(movie.id)}
-                                    onToggleSelect={(m) => toggleMovieSelected(m.id)}
-                                    onOpen={(m) => setDetailMovie(m)}
-                                    onToggleWatched={(m) => void handleToggleWatched(m)}
-                                  />
-                                ))}
+                      {!isCollapsed && (
+                        <div id={`shelf-content-${list.id}`}>
+                          {shelfMovies.length === 0 ? (
+                            <div>
+                              <div className="py-10 text-center text-sm text-[#8f8576]">
+                                {searchQuery || watchFilter !== 'all'
+                                  ? 'No movies on this shelf match your current filter.'
+                                  : 'This shelf is empty. Add your first movie case.'}
                               </div>
                               <div
                                 className={`rental-shelf-plank ${
@@ -1402,17 +1484,44 @@ export default function App() {
                                 aria-hidden="true"
                               />
                             </div>
-                          ))}
-                          <PaginationBar
-                            totalItems={shelfMovies.length}
-                            currentPage={currentShelfPage}
-                            pageSize={pageSize}
-                            isSharedShelf={list.isSharedWithMe}
-                            onPageChange={(page) =>
-                              setShelfPages((prev) => ({ ...prev, [list.id]: page }))
-                            }
-                            onViewAll={() => handlePageSizeChange('all')}
-                          />
+                          ) : (
+                            <div className="space-y-10">
+                              {rows.map((row, rowIndex) => (
+                                <div key={`${list.id}-row-${rowIndex}`}>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-5 gap-y-6 px-1 sm:px-2 pb-3 items-end">
+                                    {row.map((movie) => (
+                                      <MovieShelfCard
+                                        key={movie.id}
+                                        movie={movie}
+                                        isSharedShelf={list.isSharedWithMe}
+                                        selectMode={selectMode}
+                                        selected={selectedMovieIds.has(movie.id)}
+                                        onToggleSelect={(m) => toggleMovieSelected(m.id)}
+                                        onOpen={(m) => setDetailMovie(m)}
+                                        onToggleWatched={(m) => void handleToggleWatched(m)}
+                                      />
+                                    ))}
+                                  </div>
+                                  <div
+                                    className={`rental-shelf-plank ${
+                                      list.isSharedWithMe ? 'rental-shelf-plank-shared' : ''
+                                    }`}
+                                    aria-hidden="true"
+                                  />
+                                </div>
+                              ))}
+                              <PaginationBar
+                                totalItems={shelfMovies.length}
+                                currentPage={currentShelfPage}
+                                pageSize={pageSize}
+                                isSharedShelf={list.isSharedWithMe}
+                                onPageChange={(page) =>
+                                  setShelfPages((prev) => ({ ...prev, [list.id]: page }))
+                                }
+                                onViewAll={() => handlePageSizeChange('all')}
+                              />
+                            </div>
+                          )}
                         </div>
                       )}
                     </section>
@@ -1802,6 +1911,7 @@ export default function App() {
       <ProfileModal
         open={profileModalOpen}
         user={user}
+        version={bootstrap.version}
         onClose={() => setProfileModalOpen(false)}
         onUserUpdated={(updatedUser) => {
           setUser(updatedUser);

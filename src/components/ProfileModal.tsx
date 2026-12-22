@@ -6,6 +6,7 @@ import type { InterfaceMode, User } from '../types';
 interface ProfileModalProps {
   open: boolean;
   user: User;
+  version: string;
   onClose: () => void;
   onUserUpdated: (user: User) => void;
   onSignOut: () => void;
@@ -14,6 +15,7 @@ interface ProfileModalProps {
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   open,
   user,
+  version,
   onClose,
   onUserUpdated,
   onSignOut,
@@ -383,6 +385,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </button>
             </div>
           </form>
+
+          {/* App Version */}
+          <div className="rounded-xl bg-[#14110f] border border-[#f4efe6]/10 px-4 py-3 flex items-center justify-between text-xs">
+            <span className="text-[#a59b8b] font-medium">Director Version</span>
+            <span className="font-mono tabular-nums text-[#f4efe6]">v{version}</span>
+          </div>
         </div>
 
         {/* Footer with Sign Out & Done */}
