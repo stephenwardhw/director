@@ -7,6 +7,7 @@ export interface User {
   name: string;
   role: UserRole;
   interfaceMode: InterfaceMode;
+  collapsedListIds?: number[];
   emailVerified: boolean;
   emailVerifiedAt: string | null;
   createdAt: string;

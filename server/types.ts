@@ -8,6 +8,7 @@ export interface DbUser {
   passwordHash: string;
   role: UserRole;
   interfaceMode: InterfaceMode;
+  collapsedListIds: number[];
   emailVerified: boolean;
   emailVerifiedAt: string | null;
   createdAt: string;
@@ -19,6 +20,7 @@ export interface PublicUser {
   name: string;
   role: UserRole;
   interfaceMode: InterfaceMode;
+  collapsedListIds: number[];
   emailVerified: boolean;
   emailVerifiedAt: string | null;
   createdAt: string;

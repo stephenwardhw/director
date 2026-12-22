@@ -352,6 +352,7 @@ app.post('/api/auth/login', async (req, res) => {
       name: user.name,
       role: user.role,
       interfaceMode: user.interfaceMode,
+      collapsedListIds: user.collapsedListIds,
       emailVerified: user.emailVerified,
       emailVerifiedAt: user.emailVerifiedAt,
       createdAt: user.createdAt,
@@ -385,6 +386,7 @@ app.get('/api/auth/me', authRequired, async (req: AuthenticatedRequest, res) => 
       name: user.name,
       role: user.role,
       interfaceMode: user.interfaceMode,
+      collapsedListIds: user.collapsedListIds,
       emailVerified: user.emailVerified,
       emailVerifiedAt: user.emailVerifiedAt,
       createdAt: user.createdAt,
@@ -406,6 +408,7 @@ app.put('/api/auth/profile', authRequired, async (req: AuthenticatedRequest, res
       name?: string;
       email?: string;
       interfaceMode?: InterfaceMode;
+      collapsedListIds?: number[];
     } = {};
 
     if (req.body?.name !== undefined) {
@@ -444,6 +447,21 @@ app.put('/api/auth/profile', authRequired, async (req: AuthenticatedRequest, res
       updates.interfaceMode = req.body.interfaceMode;
     }
 
+    if (req.body?.collapsedListIds !== undefined) {
+      if (!Array.isArray(req.body.collapsedListIds)) {
+        res.status(400).json({ error: 'collapsedListIds must be an array of list IDs.' });
+        return;
+      }
+      const uniqueIds = Array.from(
+        new Set<number>(
+          req.body.collapsedListIds
+            .map((v: unknown) => Number(v))
+            .filter((n: number) => Number.isInteger(n) && n > 0)
+        )
+      ).slice(0, 500);
+      updates.collapsedListIds = uniqueIds;
+    }
+
     if (Object.keys(updates).length === 0) {
       res.json({
         user: {
@@ -452,6 +470,7 @@ app.put('/api/auth/profile', authRequired, async (req: AuthenticatedRequest, res
           name: existing.name,
           role: existing.role,
           interfaceMode: existing.interfaceMode,
+          collapsedListIds: existing.collapsedListIds,
           emailVerified: existing.emailVerified,
           emailVerifiedAt: existing.emailVerifiedAt,
           createdAt: existing.createdAt,
@@ -464,6 +483,14 @@ app.put('/api/auth/profile', authRequired, async (req: AuthenticatedRequest, res
     const updated = await updateUserProfile(existing.id, updates);
     if (!updated) {
       res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const onlyCollapsedChanged =
+      Object.keys(updates).length === 1 && updates.collapsedListIds !== undefined;
+
+    if (onlyCollapsedChanged) {
+      res.json({ user: updated });
       return;
     }
 

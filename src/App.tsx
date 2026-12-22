@@ -225,34 +225,65 @@ export default function App() {
     return new Set();
   });
 
-  const persistCollapsedShelves = (next: Set<number>) => {
+  const persistCollapsedShelves = useCallback((next: Set<number>) => {
+    const ids = Array.from(next);
     try {
-      window.localStorage.setItem('director.collapsedShelves', JSON.stringify(Array.from(next)));
+      window.localStorage.setItem('director.collapsedShelves', JSON.stringify(ids));
     } catch {
       // Ignore storage errors
     }
-  };
+    void apiRequest<{ user: User }>('/api/auth/profile', {
+      method: 'PUT',
+      body: JSON.stringify({ collapsedListIds: ids }),
+    })
+      .then((res) => {
+        if (res?.user) {
+          setUser((prev) =>
+            prev ? { ...prev, collapsedListIds: res.user.collapsedListIds } : prev
+          );
+        }
+      })
+      .catch(() => {
+        // Keep local cache if offline; will sync on next online change
+      });
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    if (Array.isArray(user.collapsedListIds)) {
+      const serverSet = new Set(
+        user.collapsedListIds.map((id) => Number(id)).filter((n) => Number.isInteger(n) && n > 0)
+      );
+      setCollapsedShelfIds(serverSet);
+      try {
+        window.localStorage.setItem(
+          'director.collapsedShelves',
+          JSON.stringify(Array.from(serverSet))
+        );
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    // Only re-hydrate when switching signed-in account
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id]);
 
   const toggleShelfCollapsed = (listId: number) => {
-    setCollapsedShelfIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(listId)) next.delete(listId);
-      else next.add(listId);
-      persistCollapsedShelves(next);
-      return next;
-    });
+    const next = new Set(collapsedShelfIds);
+    if (next.has(listId)) next.delete(listId);
+    else next.add(listId);
+    setCollapsedShelfIds(next);
+    persistCollapsedShelves(next);
   };
 
   const setAllShelvesCollapsed = (listIds: number[], shouldCollapse: boolean) => {
-    setCollapsedShelfIds((prev) => {
-      const next = new Set(prev);
-      for (const id of listIds) {
-        if (shouldCollapse) next.add(id);
-        else next.delete(id);
-      }
-      persistCollapsedShelves(next);
-      return next;
-    });
+    const next = new Set(collapsedShelfIds);
+    for (const id of listIds) {
+      if (shouldCollapse) next.add(id);
+      else next.delete(id);
+    }
+    setCollapsedShelfIds(next);
+    persistCollapsedShelves(next);
   };
 
   const [selectMode, setSelectMode] = useState(false);
@@ -1368,7 +1399,7 @@ export default function App() {
                 </button>
               </div>
             ) : viewMode === 'shelf' ? (
-              <div className="space-y-8 sm:space-y-12">
+              <div className="space-y-4 sm:space-y-12">
                 {filteredLists.map((list) => {
                   const isCollapsed = collapsedShelfIds.has(list.id);
                   const shelfMovies = filteredMovies.filter((m) => m.listId === list.id);
@@ -1388,10 +1419,10 @@ export default function App() {
                   const rows = chunkArray(visibleShelfMovies, shelfCols);
 
                   return (
-                    <section key={list.id} className={isCollapsed ? '' : 'space-y-6'}>
+                    <section key={list.id} className={isCollapsed ? '' : 'space-y-3 sm:space-y-6'}>
                       {/* Video Store Aisle Plaque Header */}
                       <div
-                        className={`flex flex-wrap items-center justify-between gap-3 pb-3 border-b ${
+                        className={`flex items-center justify-between gap-2 pb-2 sm:pb-3 border-b ${
                           list.isSharedWithMe ? 'border-[#5ea3a3]/35' : 'border-[#d4943a]/28'
                         }`}
                       >
@@ -1400,10 +1431,10 @@ export default function App() {
                           aria-expanded={!isCollapsed}
                           aria-controls={`shelf-content-${list.id}`}
                           onClick={() => toggleShelfCollapsed(list.id)}
-                          className="group flex items-start gap-2 text-left min-w-0 flex-1"
+                          className="group flex items-center sm:items-start gap-1.5 sm:gap-2 text-left min-w-0 flex-1 py-0.5"
                         >
                           <ChevronDown
-                            className={`w-5 h-5 mt-1 sm:mt-1.5 shrink-0 transition-transform duration-200 ${
+                            className={`w-4 h-4 sm:w-5 sm:h-5 sm:mt-1.5 shrink-0 transition-transform duration-200 ${
                               isCollapsed
                                 ? '-rotate-90 text-[#8f8576] group-hover:text-[#f4efe6]'
                                 : list.isSharedWithMe
@@ -1411,17 +1442,22 @@ export default function App() {
                                   : 'text-[#d4943a]'
                             }`}
                           />
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-baseline gap-x-2 sm:gap-x-3 gap-y-0.5 min-w-0">
                               <h2
-                                className={`font-display text-2xl sm:text-3xl tracking-wide group-hover:opacity-90 ${
+                                className={`font-display text-lg sm:text-3xl tracking-wide leading-tight truncate group-hover:opacity-90 ${
                                   list.isSharedWithMe ? 'text-[#d8f3f3]' : 'text-[#f4efe6]'
                                 }`}
                               >
                                 {list.name}
                               </h2>
+                              {list.isSharedWithMe && (
+                                <span className="sm:hidden text-[10px] font-medium text-[#7ec2c2] shrink-0">
+                                  Shared
+                                </span>
+                              )}
                               <span
-                                className={`text-xs font-medium ${
+                                className={`hidden sm:inline text-xs font-medium shrink-0 ${
                                   list.isSharedWithMe ? 'text-[#7ec2c2]' : 'text-[#e3a84f]'
                                 }`}
                               >
@@ -1433,11 +1469,13 @@ export default function App() {
                               </span>
                             </div>
                             {!isCollapsed && list.description && (
-                              <p className="mt-1 text-sm text-[#a59b8b]">{list.description}</p>
+                              <p className="hidden sm:block mt-1 text-sm text-[#a59b8b]">
+                                {list.description}
+                              </p>
                             )}
                           </div>
                         </button>
-                        <div className="flex items-center gap-3 text-xs font-mono tabular-nums text-[#a59b8b] shrink-0">
+                        <div className="flex items-center gap-2 sm:gap-3 text-[11px] sm:text-xs font-mono tabular-nums text-[#a59b8b] shrink-0">
                           {selectMode && !isCollapsed && visibleShelfMovies.length > 0 && (() => {
                             const visibleIds = visibleShelfMovies.map((m) => m.id);
                             const allSelected = visibleIds.every((id) => selectedMovieIds.has(id));
@@ -1447,11 +1485,19 @@ export default function App() {
                                 onClick={() => setMultipleSelected(visibleIds, !allSelected)}
                                 className="font-sans text-[#f0c078] hover:text-[#f4efe6] underline underline-offset-2 whitespace-nowrap"
                               >
-                                {allSelected ? 'Clear shelf' : 'Select shelf'}
+                                <span className="sm:hidden">{allSelected ? 'Clear' : 'All'}</span>
+                                <span className="hidden sm:inline">
+                                  {allSelected ? 'Clear shelf' : 'Select shelf'}
+                                </span>
                               </button>
                             );
                           })()}
-                          <span>
+                          <span className="sm:hidden whitespace-nowrap">
+                            {isCollapsed
+                              ? `${shelfMovies.length}`
+                              : `${shelfMovies.length} · ${list.watchedCount}/${list.movieCount}`}
+                          </span>
+                          <span className="hidden sm:inline whitespace-nowrap">
                             {isCollapsed
                               ? `${shelfMovies.length} ${shelfMovies.length === 1 ? 'item' : 'items'} · hidden`
                               : `${
@@ -1465,7 +1511,7 @@ export default function App() {
                             type="button"
                             onClick={() => toggleShelfCollapsed(list.id)}
                             aria-label={isCollapsed ? `Expand ${list.name}` : `Collapse ${list.name}`}
-                            className="font-sans min-h-[28px] px-2 rounded-md border border-[#f4efe6]/12 bg-[#1a1613] text-[11px] font-medium text-[#d8cfc0] hover:text-[#f4efe6] hover:bg-[#26201a] transition-colors whitespace-nowrap"
+                            className="hidden sm:inline-flex items-center font-sans min-h-[28px] px-2 rounded-md border border-[#f4efe6]/12 bg-[#1a1613] text-[11px] font-medium text-[#d8cfc0] hover:text-[#f4efe6] hover:bg-[#26201a] transition-colors whitespace-nowrap"
                           >
                             {isCollapsed ? 'Expand' : 'Collapse'}
                           </button>

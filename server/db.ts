@@ -160,6 +160,29 @@ function normalizeInterfaceMode(raw: unknown): InterfaceMode {
   return raw === 'advanced' ? 'advanced' : 'basic';
 }
 
+function parseCollapsedListIds(raw: unknown): number[] {
+  let arr: unknown[] = [];
+  if (Array.isArray(raw)) {
+    arr = raw;
+  } else if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) arr = parsed;
+    } catch {
+      return [];
+    }
+  }
+  const unique = new Set<number>();
+  for (const v of arr) {
+    const num = Number(v);
+    if (Number.isInteger(num) && num > 0) {
+      unique.add(num);
+      if (unique.size >= 500) break;
+    }
+  }
+  return Array.from(unique);
+}
+
 function toPublicUser(u: DbUser): PublicUser {
   return {
     id: u.id,
@@ -167,6 +190,7 @@ function toPublicUser(u: DbUser): PublicUser {
     name: u.name,
     role: u.role,
     interfaceMode: normalizeInterfaceMode(u.interfaceMode),
+    collapsedListIds: parseCollapsedListIds(u.collapsedListIds),
     emailVerified: u.emailVerified,
     emailVerifiedAt: u.emailVerifiedAt,
     createdAt: u.createdAt,
@@ -309,6 +333,7 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
       password_hash VARCHAR(255) NOT NULL,
       role ENUM('user','admin') NOT NULL DEFAULT 'user',
       interface_mode ENUM('basic','advanced') NOT NULL DEFAULT 'basic',
+      collapsed_list_ids TEXT NULL,
       email_verified TINYINT(1) NOT NULL DEFAULT 0,
       email_verified_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -453,6 +478,15 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
     await p.query("ALTER TABLE users ADD COLUMN interface_mode ENUM('basic','advanced') NOT NULL DEFAULT 'basic'");
   }
 
+  // Safely migrate existing users tables created before collapsed_list_ids existed
+  const [collapsedColRows] = await p.execute<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'collapsed_list_ids'`
+  );
+  if (collapsedColRows.length === 0) {
+    await p.query('ALTER TABLE users ADD COLUMN collapsed_list_ids TEXT NULL');
+  }
+
   const [existing] = await p.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM platforms');
   const count = Number(existing[0]?.cnt || 0);
   if (count === 0) {
@@ -515,7 +549,7 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
   const normalized = email.trim().toLowerCase();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, password_hash, role, interface_mode, email_verified, email_verified_at, created_at FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, email, name, password_hash, role, interface_mode, collapsed_list_ids, email_verified, email_verified_at, created_at FROM users WHERE email = ? LIMIT 1',
       [normalized]
     );
     const r = rows[0];
@@ -527,6 +561,7 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
       passwordHash: String(r.password_hash),
       role: r.role as UserRole,
       interfaceMode: normalizeInterfaceMode(r.interface_mode),
+      collapsedListIds: parseCollapsedListIds(r.collapsed_list_ids),
       emailVerified: Number(r.email_verified) === 1,
       emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
@@ -539,7 +574,7 @@ export async function getUserById(id: number): Promise<DbUser | null> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, password_hash, role, interface_mode, email_verified, email_verified_at, created_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, email, name, password_hash, role, interface_mode, collapsed_list_ids, email_verified, email_verified_at, created_at FROM users WHERE id = ? LIMIT 1',
       [id]
     );
     const r = rows[0];
@@ -551,6 +586,7 @@ export async function getUserById(id: number): Promise<DbUser | null> {
       passwordHash: String(r.password_hash),
       role: r.role as UserRole,
       interfaceMode: normalizeInterfaceMode(r.interface_mode),
+      collapsedListIds: parseCollapsedListIds(r.collapsed_list_ids),
       emailVerified: Number(r.email_verified) === 1,
       emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
@@ -563,7 +599,7 @@ export async function getAllUsers(): Promise<PublicUser[]> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.query<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, role, interface_mode, email_verified, email_verified_at, created_at FROM users ORDER BY name ASC, id ASC'
+      'SELECT id, email, name, role, interface_mode, collapsed_list_ids, email_verified, email_verified_at, created_at FROM users ORDER BY name ASC, id ASC'
     );
     return rows.map((r) => ({
       id: Number(r.id),
@@ -571,6 +607,7 @@ export async function getAllUsers(): Promise<PublicUser[]> {
       name: String(r.name),
       role: r.role as UserRole,
       interfaceMode: normalizeInterfaceMode(r.interface_mode),
+      collapsedListIds: parseCollapsedListIds(r.collapsed_list_ids),
       emailVerified: Number(r.email_verified) === 1,
       emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
@@ -597,8 +634,8 @@ export async function createUser(
 
   if (activeDriver === 'mysql' && pool) {
     const [result] = await pool.execute<mysql.ResultSetHeader>(
-      'INSERT INTO users (email, name, password_hash, role, interface_mode, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [normalized, cleanName, passwordHash, role, 'basic', emailVerified ? 1 : 0, verifiedAt]
+      'INSERT INTO users (email, name, password_hash, role, interface_mode, collapsed_list_ids, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      [normalized, cleanName, passwordHash, role, 'basic', '[]', emailVerified ? 1 : 0, verifiedAt]
     );
     created = {
       id: result.insertId,
@@ -606,6 +643,7 @@ export async function createUser(
       name: cleanName,
       role,
       interfaceMode: 'basic',
+      collapsedListIds: [],
       emailVerified,
       emailVerifiedAt: verifiedAt ? verifiedAt.toISOString() : null,
       createdAt: nowIso(),
@@ -623,6 +661,7 @@ export async function createUser(
       passwordHash,
       role,
       interfaceMode: 'basic',
+      collapsedListIds: [],
       emailVerified,
       emailVerifiedAt: verifiedAt ? verifiedAt.toISOString() : null,
       createdAt: nowIso(),
@@ -698,6 +737,7 @@ export async function updateUserProfile(
     name?: string;
     email?: string;
     interfaceMode?: InterfaceMode;
+    collapsedListIds?: number[];
   }
 ): Promise<PublicUser | null> {
   await ensureDbReady();
@@ -710,11 +750,15 @@ export async function updateUserProfile(
     updates.interfaceMode !== undefined
       ? normalizeInterfaceMode(updates.interfaceMode)
       : existing.interfaceMode;
+  const nextCollapsed =
+    updates.collapsedListIds !== undefined
+      ? parseCollapsedListIds(updates.collapsedListIds)
+      : existing.collapsedListIds;
 
   if (activeDriver === 'mysql' && pool) {
     await pool.execute(
-      'UPDATE users SET name = ?, email = ?, interface_mode = ? WHERE id = ?',
-      [nextName, nextEmail, nextMode, id]
+      'UPDATE users SET name = ?, email = ?, interface_mode = ?, collapsed_list_ids = ? WHERE id = ?',
+      [nextName, nextEmail, nextMode, JSON.stringify(nextCollapsed), id]
     );
   } else {
     if (nextEmail !== existing.email && mem.users.some((u) => u.email === nextEmail && u.id !== id)) {
@@ -727,6 +771,7 @@ export async function updateUserProfile(
     target.name = nextName;
     target.email = nextEmail;
     target.interfaceMode = nextMode;
+    target.collapsedListIds = nextCollapsed;
   }
 
   const updated = await getUserById(id);
