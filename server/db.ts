@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import { config, isLoopbackHost } from './config.ts';
 import type {
   DbUser,
+  InterfaceMode,
   ListShare,
   Movie,
   MovieList,
@@ -155,12 +156,17 @@ function nowIso(): string {
   return new Date().toISOString();
 }
 
+function normalizeInterfaceMode(raw: unknown): InterfaceMode {
+  return raw === 'advanced' ? 'advanced' : 'basic';
+}
+
 function toPublicUser(u: DbUser): PublicUser {
   return {
     id: u.id,
     email: u.email,
     name: u.name,
     role: u.role,
+    interfaceMode: normalizeInterfaceMode(u.interfaceMode),
     emailVerified: u.emailVerified,
     emailVerifiedAt: u.emailVerifiedAt,
     createdAt: u.createdAt,
@@ -302,6 +308,7 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
       name VARCHAR(120) NOT NULL,
       password_hash VARCHAR(255) NOT NULL,
       role ENUM('user','admin') NOT NULL DEFAULT 'user',
+      interface_mode ENUM('basic','advanced') NOT NULL DEFAULT 'basic',
       email_verified TINYINT(1) NOT NULL DEFAULT 0,
       email_verified_at DATETIME NULL,
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -437,6 +444,15 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
     await p.query('UPDATE users SET email_verified = 1, email_verified_at = NOW()');
   }
 
+  // Safely migrate existing users tables created before interface_mode existed
+  const [modeColRows] = await p.execute<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'users' AND COLUMN_NAME = 'interface_mode'`
+  );
+  if (modeColRows.length === 0) {
+    await p.query("ALTER TABLE users ADD COLUMN interface_mode ENUM('basic','advanced') NOT NULL DEFAULT 'basic'");
+  }
+
   const [existing] = await p.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM platforms');
   const count = Number(existing[0]?.cnt || 0);
   if (count === 0) {
@@ -499,7 +515,7 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
   const normalized = email.trim().toLowerCase();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, password_hash, role, email_verified, email_verified_at, created_at FROM users WHERE email = ? LIMIT 1',
+      'SELECT id, email, name, password_hash, role, interface_mode, email_verified, email_verified_at, created_at FROM users WHERE email = ? LIMIT 1',
       [normalized]
     );
     const r = rows[0];
@@ -510,6 +526,7 @@ export async function getUserByEmail(email: string): Promise<DbUser | null> {
       name: String(r.name),
       passwordHash: String(r.password_hash),
       role: r.role as UserRole,
+      interfaceMode: normalizeInterfaceMode(r.interface_mode),
       emailVerified: Number(r.email_verified) === 1,
       emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
@@ -522,7 +539,7 @@ export async function getUserById(id: number): Promise<DbUser | null> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, password_hash, role, email_verified, email_verified_at, created_at FROM users WHERE id = ? LIMIT 1',
+      'SELECT id, email, name, password_hash, role, interface_mode, email_verified, email_verified_at, created_at FROM users WHERE id = ? LIMIT 1',
       [id]
     );
     const r = rows[0];
@@ -533,6 +550,7 @@ export async function getUserById(id: number): Promise<DbUser | null> {
       name: String(r.name),
       passwordHash: String(r.password_hash),
       role: r.role as UserRole,
+      interfaceMode: normalizeInterfaceMode(r.interface_mode),
       emailVerified: Number(r.email_verified) === 1,
       emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
@@ -545,13 +563,14 @@ export async function getAllUsers(): Promise<PublicUser[]> {
   await ensureDbReady();
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.query<mysql.RowDataPacket[]>(
-      'SELECT id, email, name, role, email_verified, email_verified_at, created_at FROM users ORDER BY name ASC, id ASC'
+      'SELECT id, email, name, role, interface_mode, email_verified, email_verified_at, created_at FROM users ORDER BY name ASC, id ASC'
     );
     return rows.map((r) => ({
       id: Number(r.id),
       email: String(r.email),
       name: String(r.name),
       role: r.role as UserRole,
+      interfaceMode: normalizeInterfaceMode(r.interface_mode),
       emailVerified: Number(r.email_verified) === 1,
       emailVerifiedAt: r.email_verified_at ? new Date(r.email_verified_at).toISOString() : null,
       createdAt: new Date(r.created_at).toISOString(),
@@ -578,14 +597,15 @@ export async function createUser(
 
   if (activeDriver === 'mysql' && pool) {
     const [result] = await pool.execute<mysql.ResultSetHeader>(
-      'INSERT INTO users (email, name, password_hash, role, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [normalized, cleanName, passwordHash, role, emailVerified ? 1 : 0, verifiedAt]
+      'INSERT INTO users (email, name, password_hash, role, interface_mode, email_verified, email_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [normalized, cleanName, passwordHash, role, 'basic', emailVerified ? 1 : 0, verifiedAt]
     );
     created = {
       id: result.insertId,
       email: normalized,
       name: cleanName,
       role,
+      interfaceMode: 'basic',
       emailVerified,
       emailVerifiedAt: verifiedAt ? verifiedAt.toISOString() : null,
       createdAt: nowIso(),
@@ -602,6 +622,7 @@ export async function createUser(
       name: cleanName,
       passwordHash,
       role,
+      interfaceMode: 'basic',
       emailVerified,
       emailVerifiedAt: verifiedAt ? verifiedAt.toISOString() : null,
       createdAt: nowIso(),
@@ -665,6 +686,47 @@ export async function updateUserAdmin(
     target.emailVerified = nextVerified;
     target.emailVerifiedAt = nextVerifiedAt;
     target.passwordHash = nextPasswordHash;
+  }
+
+  const updated = await getUserById(id);
+  return updated ? toPublicUser(updated) : null;
+}
+
+export async function updateUserProfile(
+  id: number,
+  updates: {
+    name?: string;
+    email?: string;
+    interfaceMode?: InterfaceMode;
+  }
+): Promise<PublicUser | null> {
+  await ensureDbReady();
+  const existing = await getUserById(id);
+  if (!existing) return null;
+
+  const nextName = updates.name !== undefined ? updates.name.trim() : existing.name;
+  const nextEmail = updates.email !== undefined ? updates.email.trim().toLowerCase() : existing.email;
+  const nextMode =
+    updates.interfaceMode !== undefined
+      ? normalizeInterfaceMode(updates.interfaceMode)
+      : existing.interfaceMode;
+
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      'UPDATE users SET name = ?, email = ?, interface_mode = ? WHERE id = ?',
+      [nextName, nextEmail, nextMode, id]
+    );
+  } else {
+    if (nextEmail !== existing.email && mem.users.some((u) => u.email === nextEmail && u.id !== id)) {
+      const err = new Error('Duplicate email') as Error & { code?: string };
+      err.code = 'ER_DUP_ENTRY';
+      throw err;
+    }
+    const target = mem.users.find((u) => u.id === id);
+    if (!target) return null;
+    target.name = nextName;
+    target.email = nextEmail;
+    target.interfaceMode = nextMode;
   }
 
   const updated = await getUserById(id);

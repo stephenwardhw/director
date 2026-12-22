@@ -1,4 +1,5 @@
 export type UserRole = 'user' | 'admin';
+export type InterfaceMode = 'basic' | 'advanced';
 
 export interface DbUser {
   id: number;
@@ -6,6 +7,7 @@ export interface DbUser {
   name: string;
   passwordHash: string;
   role: UserRole;
+  interfaceMode: InterfaceMode;
   emailVerified: boolean;
   emailVerifiedAt: string | null;
   createdAt: string;
@@ -16,6 +18,7 @@ export interface PublicUser {
   email: string;
   name: string;
   role: UserRole;
+  interfaceMode: InterfaceMode;
   emailVerified: boolean;
   emailVerifiedAt: string | null;
   createdAt: string;

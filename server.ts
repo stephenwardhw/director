@@ -56,6 +56,7 @@ import {
   updateRecommendationStatus,
   updateUserAdmin,
   updateUserPassword,
+  updateUserProfile,
   updateUserRole,
   upsertReview,
 } from './server/db.ts';
@@ -73,7 +74,7 @@ import {
   sendEmailVerificationEmail,
   sendPasswordResetEmail,
 } from './server/mail.ts';
-import type { ShareScope } from './server/types.ts';
+import type { InterfaceMode, ShareScope } from './server/types.ts';
 import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
 import { logger, sanitizeLogPath } from './server/logger.ts';
 
@@ -350,6 +351,7 @@ app.post('/api/auth/login', async (req, res) => {
       email: user.email,
       name: user.name,
       role: user.role,
+      interfaceMode: user.interfaceMode,
       emailVerified: user.emailVerified,
       emailVerifiedAt: user.emailVerifiedAt,
       createdAt: user.createdAt,
@@ -382,11 +384,145 @@ app.get('/api/auth/me', authRequired, async (req: AuthenticatedRequest, res) => 
       email: user.email,
       name: user.name,
       role: user.role,
+      interfaceMode: user.interfaceMode,
       emailVerified: user.emailVerified,
       emailVerifiedAt: user.emailVerifiedAt,
       createdAt: user.createdAt,
     },
   });
+});
+
+app.put('/api/auth/profile', authRequired, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const existing = await getUserById(req.user!.id);
+    if (!existing) {
+      clearSessionCookie(req, res);
+      res.status(401).json({ error: 'Account no longer exists.' });
+      return;
+    }
+
+    const updates: {
+      name?: string;
+      email?: string;
+      interfaceMode?: InterfaceMode;
+    } = {};
+
+    if (req.body?.name !== undefined) {
+      const name = typeof req.body.name === 'string' ? req.body.name.trim() : '';
+      if (name.length < 2 || name.length > 120) {
+        res.status(400).json({ error: 'Username must be between 2 and 120 characters.' });
+        return;
+      }
+      updates.name = name;
+    }
+
+    if (req.body?.email !== undefined) {
+      const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+      if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        res.status(400).json({ error: 'Please provide a valid email address.' });
+        return;
+      }
+      if (email !== existing.email) {
+        const currentPassword =
+          typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+        if (!currentPassword || !verifyPassword(currentPassword, existing.passwordHash)) {
+          res.status(403).json({
+            error: 'Enter your current password to change your email address.',
+          });
+          return;
+        }
+        updates.email = email;
+      }
+    }
+
+    if (req.body?.interfaceMode !== undefined) {
+      if (req.body.interfaceMode !== 'basic' && req.body.interfaceMode !== 'advanced') {
+        res.status(400).json({ error: 'Interface mode must be basic or advanced.' });
+        return;
+      }
+      updates.interfaceMode = req.body.interfaceMode;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      res.json({
+        user: {
+          id: existing.id,
+          email: existing.email,
+          name: existing.name,
+          role: existing.role,
+          interfaceMode: existing.interfaceMode,
+          emailVerified: existing.emailVerified,
+          emailVerifiedAt: existing.emailVerifiedAt,
+          createdAt: existing.createdAt,
+        },
+        message: 'No changes to save.',
+      });
+      return;
+    }
+
+    const updated = await updateUserProfile(existing.id, updates);
+    if (!updated) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const token = signAuthToken(updated);
+    setSessionCookie(req, res, token);
+    logger.info('User profile updated', {
+      userId: updated.id,
+      updatedFields: Object.keys(updates),
+    });
+    res.json({
+      user: updated,
+      token,
+      message: 'Profile updated.',
+    });
+  } catch (err) {
+    const code = (err as { code?: string })?.code;
+    if (code === 'ER_DUP_ENTRY') {
+      res.status(409).json({ error: 'Another account is already using that email address.' });
+      return;
+    }
+    logger.error('Failed to update user profile', err, { userId: req.user?.id });
+    res.status(500).json({ error: 'Unable to update profile.' });
+  }
+});
+
+app.put('/api/auth/password', authRequired, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!currentPassword) {
+      res.status(400).json({ error: 'Current password is required.' });
+      return;
+    }
+    if (newPassword.length < 6 || newPassword.length > 200) {
+      res.status(400).json({ error: 'New password must be between 6 and 200 characters.' });
+      return;
+    }
+
+    const existing = await getUserById(req.user!.id);
+    if (!existing) {
+      clearSessionCookie(req, res);
+      res.status(401).json({ error: 'Account no longer exists.' });
+      return;
+    }
+    if (!verifyPassword(currentPassword, existing.passwordHash)) {
+      res.status(403).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+
+    await updateUserPassword(existing.id, hashPassword(newPassword));
+    logger.info('User password changed', { userId: existing.id });
+    res.json({ message: 'Password updated successfully.' });
+  } catch (err) {
+    logger.error('Failed to change user password', err, { userId: req.user?.id });
+    res.status(500).json({ error: 'Unable to update password.' });
+  }
 });
 
 app.post('/api/auth/forgot-password', async (req, res) => {

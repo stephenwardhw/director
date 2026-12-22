@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, ExternalLink, Link2, ScanBarcode, Search, X } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
-import type { ImdbMatch, Movie, MovieList, Platform } from '../types';
+import type { ImdbMatch, InterfaceMode, Movie, MovieList, Platform } from '../types';
 import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface AddMovieModalProps {
@@ -10,6 +10,7 @@ interface AddMovieModalProps {
   platforms: Platform[];
   defaultListId?: number | null;
   initialMode?: 'manual' | 'link' | 'barcode';
+  interfaceMode?: InterfaceMode;
   editingMovie?: Movie | null;
   onClose: () => void;
   onSaved: (movie: Movie) => void;
@@ -21,11 +22,15 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
   platforms,
   defaultListId,
   initialMode = 'manual',
+  interfaceMode = 'basic',
   editingMovie = null,
   onClose,
   onSaved,
 }) => {
-  const [entryMode, setEntryMode] = useState<'manual' | 'link' | 'barcode'>(initialMode);
+  const isAdvanced = interfaceMode === 'advanced';
+  const [entryMode, setEntryMode] = useState<'manual' | 'link' | 'barcode'>(
+    !isAdvanced && initialMode === 'barcode' ? 'manual' : initialMode
+  );
   const [listId, setListId] = useState<number>(defaultListId || lists[0]?.id || 0);
   const [title, setTitle] = useState('');
   const [year, setYear] = useState('');
@@ -61,7 +66,9 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     setStatusNote(null);
     setImdbMatches([]);
     setMoreDetailsOpen(false);
-    setEntryMode(editingMovie ? 'manual' : initialMode);
+    setEntryMode(
+      editingMovie ? 'manual' : !isAdvanced && initialMode === 'barcode' ? 'manual' : initialMode
+    );
 
     if (editingMovie) {
       setListId(editingMovie.listId);
@@ -98,7 +105,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
       setShareLinkInput('');
       setBarcodeInput('');
     }
-  }, [open, editingMovie, defaultListId, initialMode, lists, platforms]);
+  }, [open, editingMovie, defaultListId, initialMode, isAdvanced, lists, platforms]);
 
   if (!open) return null;
 
@@ -321,7 +328,6 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
     year,
     runtimeMinutes,
     director,
-    genre,
     imdbId,
     imdbUrl,
     posterUrl,
@@ -353,7 +359,9 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
 
           {!editingMovie && (
             <div className="px-5 pt-4 shrink-0">
-              <div className="grid grid-cols-3 gap-1 p-1 rounded-lg bg-[#14110f] border border-[#f4efe6]/10">
+              <div
+                className={`grid ${isAdvanced ? 'grid-cols-3' : 'grid-cols-2'} gap-1 p-1 rounded-lg bg-[#14110f] border border-[#f4efe6]/10`}
+              >
                 <button
                   type="button"
                   onClick={() => setEntryMode('manual')}
@@ -378,18 +386,20 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                   <Link2 className="w-3.5 h-3.5" />
                   Share Link
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setEntryMode('barcode')}
-                  className={`min-h-[40px] px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
-                    entryMode === 'barcode'
-                      ? 'bg-[#2b221a] text-[#f4efe6]'
-                      : 'text-[#a59b8b] hover:text-[#f4efe6]'
-                  }`}
-                >
-                  <ScanBarcode className="w-3.5 h-3.5" />
-                  Barcode
-                </button>
+                {isAdvanced && (
+                  <button
+                    type="button"
+                    onClick={() => setEntryMode('barcode')}
+                    className={`min-h-[40px] px-2 rounded-md text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap ${
+                      entryMode === 'barcode'
+                        ? 'bg-[#2b221a] text-[#f4efe6]'
+                        : 'text-[#a59b8b] hover:text-[#f4efe6]'
+                    }`}
+                  >
+                    <ScanBarcode className="w-3.5 h-3.5" />
+                    Barcode
+                  </button>
+                )}
               </div>
             </div>
           )}
@@ -431,7 +441,7 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
               </div>
             )}
 
-            {entryMode === 'barcode' && !editingMovie && (
+            {isAdvanced && entryMode === 'barcode' && !editingMovie && (
               <div className="rounded-xl bg-[#14110f] border border-[#f4efe6]/10 p-4 space-y-4">
                 <p className="text-sm text-[#d8cfc0]">
                   Scan the UPC/EAN barcode on a Blu-ray, 4K UHD, or DVD case with your camera, or enter the digits manually.
@@ -503,22 +513,37 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                     </div>
                   </div>
 
-                  <div>
-                    <label htmlFor="movie-list" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                      Shelf List *
-                    </label>
-                    <select
-                      id="movie-list"
-                      value={listId}
-                      onChange={(e) => setListId(Number(e.target.value))}
-                      className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
-                    >
-                      {lists.map((l) => (
-                        <option key={l.id} value={l.id}>
-                          {l.name}{l.isSharedWithMe ? ' (Shared)' : ''}
-                        </option>
-                      ))}
-                    </select>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label htmlFor="movie-list" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                        Shelf List *
+                      </label>
+                      <select
+                        id="movie-list"
+                        value={listId}
+                        onChange={(e) => setListId(Number(e.target.value))}
+                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                      >
+                        {lists.map((l) => (
+                          <option key={l.id} value={l.id}>
+                            {l.name}{l.isSharedWithMe ? ' (Shared)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label htmlFor="movie-genre" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                        Genre
+                      </label>
+                      <input
+                        id="movie-genre"
+                        type="text"
+                        value={genre}
+                        onChange={(e) => setGenre(e.target.value)}
+                        placeholder="Drama, Sci-Fi, Noir…"
+                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                      />
+                    </div>
                   </div>
                 </div>
               </div>
@@ -661,68 +686,68 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                 />
               </div>
 
-              <div className="rounded-xl bg-[#14110f]/60 border border-[#f4efe6]/10 overflow-hidden">
-                <button
-                  type="button"
-                  aria-expanded={moreDetailsOpen}
-                  aria-controls="movie-more-details"
-                  onClick={() => setMoreDetailsOpen((prev) => !prev)}
-                  className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#231d18]/70 transition-colors"
-                >
-                  <span className="text-sm font-medium text-[#f4efe6]">More Details</span>
-                  <span className="flex items-center gap-2 shrink-0">
-                    {!moreDetailsOpen && moreDetailsFilledCount > 0 && (
-                      <span className="text-xs font-mono tabular-nums text-[#a59b8b]">
-                        {moreDetailsFilledCount} filled
-                      </span>
-                    )}
-                    <ChevronDown
-                      className={`w-4 h-4 text-[#b8ae9e] transition-transform duration-200 ${
-                        moreDetailsOpen ? 'rotate-180 text-[#f0c078]' : ''
-                      }`}
-                    />
-                  </span>
-                </button>
-
-                {moreDetailsOpen && (
-                  <div
-                    id="movie-more-details"
-                    className="px-4 pb-4 pt-3 border-t border-[#f4efe6]/10 space-y-3"
+              {isAdvanced && (
+                <div className="rounded-xl bg-[#14110f]/60 border border-[#f4efe6]/10 overflow-hidden">
+                  <button
+                    type="button"
+                    aria-expanded={moreDetailsOpen}
+                    aria-controls="movie-more-details"
+                    onClick={() => setMoreDetailsOpen((prev) => !prev)}
+                    className="w-full min-h-[44px] px-4 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-[#231d18]/70 transition-colors"
                   >
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label htmlFor="movie-year" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                          Year
-                        </label>
-                        <input
-                          id="movie-year"
-                          type="number"
-                          min={1888}
-                          max={2035}
-                          value={year}
-                          onChange={(e) => setYear(e.target.value)}
-                          placeholder="1999"
-                          className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                        />
-                      </div>
-                      <div>
-                        <label htmlFor="movie-runtime" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                          Runtime (min)
-                        </label>
-                        <input
-                          id="movie-runtime"
-                          type="number"
-                          min={1}
-                          max={999}
-                          value={runtimeMinutes}
-                          onChange={(e) => setRuntimeMinutes(e.target.value)}
-                          placeholder="118"
-                          className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                        />
-                      </div>
-                    </div>
+                    <span className="text-sm font-medium text-[#f4efe6]">More Details</span>
+                    <span className="flex items-center gap-2 shrink-0">
+                      {!moreDetailsOpen && moreDetailsFilledCount > 0 && (
+                        <span className="text-xs font-mono tabular-nums text-[#a59b8b]">
+                          {moreDetailsFilledCount} filled
+                        </span>
+                      )}
+                      <ChevronDown
+                        className={`w-4 h-4 text-[#b8ae9e] transition-transform duration-200 ${
+                          moreDetailsOpen ? 'rotate-180 text-[#f0c078]' : ''
+                        }`}
+                      />
+                    </span>
+                  </button>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {moreDetailsOpen && (
+                    <div
+                      id="movie-more-details"
+                      className="px-4 pb-4 pt-3 border-t border-[#f4efe6]/10 space-y-3"
+                    >
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="movie-year" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                            Year
+                          </label>
+                          <input
+                            id="movie-year"
+                            type="number"
+                            min={1888}
+                            max={2035}
+                            value={year}
+                            onChange={(e) => setYear(e.target.value)}
+                            placeholder="1999"
+                            className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label htmlFor="movie-runtime" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                            Runtime (min)
+                          </label>
+                          <input
+                            id="movie-runtime"
+                            type="number"
+                            min={1}
+                            max={999}
+                            value={runtimeMinutes}
+                            onChange={(e) => setRuntimeMinutes(e.target.value)}
+                            placeholder="118"
+                            className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                          />
+                        </div>
+                      </div>
+
                       <div>
                         <label htmlFor="movie-director" className="block text-xs font-medium text-[#d8cfc0] mb-1">
                           Director
@@ -736,103 +761,90 @@ export const AddMovieModal: React.FC<AddMovieModalProps> = ({
                           className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
                         />
                       </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="movie-imdb-id" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                            IMDb ID
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              id="movie-imdb-id"
+                              type="text"
+                              value={imdbId}
+                              onChange={(e) => setImdbId(e.target.value)}
+                              placeholder="tt1190080"
+                              className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={lookingUpImdbId || !imdbId.trim()}
+                              onClick={() => void handleImdbIdLookup()}
+                              className="min-h-[42px] px-3 rounded-lg bg-[#2b221a] border border-[#d4943a]/35 text-xs font-medium text-[#f0c078] hover:bg-[#3b2e23] transition-colors whitespace-nowrap disabled:opacity-50"
+                            >
+                              {lookingUpImdbId ? 'Fetching…' : 'Lookup ID'}
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <label htmlFor="movie-imdb-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                            IMDb Link
+                          </label>
+                          <div className="flex gap-2">
+                            <input
+                              id="movie-imdb-url"
+                              type="url"
+                              value={imdbUrl}
+                              onChange={(e) => setImdbUrl(e.target.value)}
+                              placeholder="https://www.imdb.com/title/tt..."
+                              className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                            />
+                            {safeExternalUrl(imdbUrl) && (
+                              <a
+                                href={safeExternalUrl(imdbUrl)!}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                aria-label="Open IMDb page"
+                                className="min-w-[42px] min-h-[42px] rounded-lg bg-[#2b221a] flex items-center justify-center text-[#f0c078] hover:bg-[#3b2e23]"
+                              >
+                                <ExternalLink className="w-4 h-4" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
                       <div>
-                        <label htmlFor="movie-genre" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                          Genre
+                        <label htmlFor="movie-poster-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                          Poster Image URL
                         </label>
                         <input
-                          id="movie-genre"
+                          id="movie-poster-url"
                           type="text"
-                          value={genre}
-                          onChange={(e) => setGenre(e.target.value)}
-                          placeholder="Drama, Sci-Fi, Noir…"
+                          value={posterUrl}
+                          onChange={(e) => setPosterUrl(e.target.value)}
+                          placeholder="https://..."
                           className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
                         />
                       </div>
-                    </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label htmlFor="movie-imdb-id" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                          IMDb ID
+                        <label htmlFor="movie-barcode" className="block text-xs font-medium text-[#d8cfc0] mb-1">
+                          Barcode (UPC / EAN)
                         </label>
-                        <div className="flex gap-2">
-                          <input
-                            id="movie-imdb-id"
-                            type="text"
-                            value={imdbId}
-                            onChange={(e) => setImdbId(e.target.value)}
-                            placeholder="tt1190080"
-                            className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                          />
-                          <button
-                            type="button"
-                            disabled={lookingUpImdbId || !imdbId.trim()}
-                            onClick={() => void handleImdbIdLookup()}
-                            className="min-h-[42px] px-3 rounded-lg bg-[#2b221a] border border-[#d4943a]/35 text-xs font-medium text-[#f0c078] hover:bg-[#3b2e23] transition-colors whitespace-nowrap disabled:opacity-50"
-                          >
-                            {lookingUpImdbId ? 'Fetching…' : 'Lookup ID'}
-                          </button>
-                        </div>
-                      </div>
-                      <div>
-                        <label htmlFor="movie-imdb-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                          IMDb Link
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            id="movie-imdb-url"
-                            type="url"
-                            value={imdbUrl}
-                            onChange={(e) => setImdbUrl(e.target.value)}
-                            placeholder="https://www.imdb.com/title/tt..."
-                            className="flex-1 min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                          />
-                          {safeExternalUrl(imdbUrl) && (
-                            <a
-                              href={safeExternalUrl(imdbUrl)!}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label="Open IMDb page"
-                              className="min-w-[42px] min-h-[42px] rounded-lg bg-[#2b221a] flex items-center justify-center text-[#f0c078] hover:bg-[#3b2e23]"
-                            >
-                              <ExternalLink className="w-4 h-4" />
-                            </a>
-                          )}
-                        </div>
+                        <input
+                          id="movie-barcode"
+                          type="text"
+                          value={barcode}
+                          onChange={(e) => setBarcode(e.target.value)}
+                          placeholder="Optional physical box barcode"
+                          className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
+                        />
                       </div>
                     </div>
-
-                    <div>
-                      <label htmlFor="movie-poster-url" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                        Poster Image URL
-                      </label>
-                      <input
-                        id="movie-poster-url"
-                        type="text"
-                        value={posterUrl}
-                        onChange={(e) => setPosterUrl(e.target.value)}
-                        placeholder="https://..."
-                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                      />
-                    </div>
-
-                    <div>
-                      <label htmlFor="movie-barcode" className="block text-xs font-medium text-[#d8cfc0] mb-1">
-                        Barcode (UPC / EAN)
-                      </label>
-                      <input
-                        id="movie-barcode"
-                        type="text"
-                        value={barcode}
-                        onChange={(e) => setBarcode(e.target.value)}
-                        placeholder="Optional physical box barcode"
-                        className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 font-mono text-sm text-[#f4efe6] placeholder:text-[#6f665a] focus:border-[#d4943a] focus:outline-none"
-                      />
-                    </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )}
             </form>
           </div>
 

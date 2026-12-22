@@ -23,6 +23,7 @@ import {
   Trash2,
   Tv,
   Upload,
+  User as UserIcon,
   Users,
   WifiOff,
   X,
@@ -43,6 +44,7 @@ import {
   type PageSizeOption,
 } from './components/PaginationBar';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { ProfileModal } from './components/ProfileModal';
 import { RecommendationsPanel } from './components/RecommendationsPanel';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { ApiError, apiRequest, safeExternalUrl, setSessionToken } from './lib/api';
@@ -204,6 +206,7 @@ export default function App() {
   const [addModalMode, setAddModalMode] = useState<'manual' | 'link' | 'barcode'>('manual');
   const [csvModalOpen, setCsvModalOpen] = useState(false);
   const [duplicatesModalOpen, setDuplicatesModalOpen] = useState(false);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
 
@@ -864,16 +867,18 @@ export default function App() {
                     <RefreshCw className={`w-3 h-3 sm:w-3.5 sm:h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
                     Refresh
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => openAddModal('barcode')}
-                    disabled={lists.length === 0}
-                    className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
-                  >
-                    <ScanBarcode className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
-                    <span className="sm:hidden">Scan</span>
-                    <span className="hidden sm:inline">Scan Box</span>
-                  </button>
+                  {user.interfaceMode === 'advanced' && (
+                    <button
+                      type="button"
+                      onClick={() => openAddModal('barcode')}
+                      disabled={lists.length === 0}
+                      className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1f1a16] border border-[#f4efe6]/14 text-[11px] sm:text-xs font-medium text-[#f4efe6] hover:bg-[#2b231c] transition-colors inline-flex items-center gap-1 sm:gap-1.5 whitespace-nowrap shrink-0 disabled:opacity-50"
+                    >
+                      <ScanBarcode className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-[#d4943a]" />
+                      <span className="sm:hidden">Scan</span>
+                      <span className="hidden sm:inline">Scan Box</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openAddModal('link')}
@@ -1620,15 +1625,27 @@ export default function App() {
             <span className="font-mono tabular-nums">v{bootstrap.version}</span>
             <span aria-hidden="true">·</span>
             <span>Signed in as {user.name} ({user.role})</span>
+            <span aria-hidden="true">·</span>
+            <span className="capitalize">{user.interfaceMode || 'basic'} mode</span>
           </div>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="inline-flex items-center gap-1.5 text-[#b8ae9e] hover:text-[#f4efe6] transition-colors"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </button>
+          <div className="flex items-center gap-5">
+            <button
+              type="button"
+              onClick={() => setProfileModalOpen(true)}
+              className="inline-flex items-center gap-1.5 text-[#b8ae9e] hover:text-[#f4efe6] transition-colors"
+            >
+              <UserIcon className="w-3.5 h-3.5" />
+              Profile
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 text-[#b8ae9e] hover:text-[#f4efe6] transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              Sign Out
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -1637,7 +1654,13 @@ export default function App() {
         aria-label="Mobile navigation"
         className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#f4efe6]/12 bg-[#14110f]/95 backdrop-blur-md pb-safe"
       >
-        <div className="grid grid-cols-5 h-16 items-center">
+        <div
+          className={`grid ${
+            (user.role === 'admin' && bootstrap.adminVpnAllowed) || user.interfaceMode === 'advanced'
+              ? 'grid-cols-5'
+              : 'grid-cols-4'
+          } h-16 items-center`}
+        >
           <button
             type="button"
             onClick={() => setActiveTab('shelves')}
@@ -1679,7 +1702,7 @@ export default function App() {
               <Shield className="w-5 h-5" />
               <span>Admin</span>
             </button>
-          ) : (
+          ) : user.interfaceMode === 'advanced' ? (
             <button
               type="button"
               onClick={() => openAddModal('barcode')}
@@ -1688,14 +1711,16 @@ export default function App() {
               <ScanBarcode className="w-5 h-5" />
               <span>Scan</span>
             </button>
-          )}
+          ) : null}
           <button
             type="button"
-            onClick={handleLogout}
-            className="min-h-[48px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[#a59b8b]"
+            onClick={() => setProfileModalOpen(true)}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
+              profileModalOpen ? 'text-[#e3a84f]' : 'text-[#a59b8b]'
+            }`}
           >
-            <LogOut className="w-5 h-5" />
-            <span>Sign Out</span>
+            <UserIcon className="w-5 h-5" />
+            <span>Profile</span>
           </button>
         </div>
       </nav>
@@ -1707,6 +1732,7 @@ export default function App() {
         platforms={platforms}
         defaultListId={selectedListId === 'all' ? lists[0]?.id : selectedListId}
         initialMode={addModalMode}
+        interfaceMode={user.interfaceMode || 'basic'}
         editingMovie={editingMovie}
         onClose={() => {
           setAddModalOpen(false);
@@ -1771,6 +1797,19 @@ export default function App() {
           setAddModalOpen(true);
         }}
         onChanged={() => loadLibrary(false)}
+      />
+
+      <ProfileModal
+        open={profileModalOpen}
+        user={user}
+        onClose={() => setProfileModalOpen(false)}
+        onUserUpdated={(updatedUser) => {
+          setUser(updatedUser);
+          setUsers((prev) =>
+            prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+          );
+        }}
+        onSignOut={handleLogout}
       />
 
       <ConfirmDialog

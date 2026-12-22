@@ -1,10 +1,12 @@
 export type UserRole = 'user' | 'admin';
+export type InterfaceMode = 'basic' | 'advanced';
 
 export interface User {
   id: number;
   email: string;
   name: string;
   role: UserRole;
+  interfaceMode: InterfaceMode;
   emailVerified: boolean;
   emailVerifiedAt: string | null;
   createdAt: string;
