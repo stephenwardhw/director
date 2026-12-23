@@ -1942,6 +1942,161 @@ export async function deleteMovie(userId: number, movieId: number, isAdmin: bool
   return true;
 }
 
+export type UpdateOwnedListsResult =
+  | { status: 'ok'; movie: Movie }
+  | { status: 'not_found' }
+  | { status: 'forbidden_list' }
+  | { status: 'empty_result' };
+
+export async function updateMovieOwnedLists(
+  userId: number,
+  movieId: number,
+  requestedOwnedListIds: number[]
+): Promise<UpdateOwnedListsResult> {
+  const existing = await getMovieByIdForUser(userId, movieId);
+  if (!existing) return { status: 'not_found' };
+
+  const visibleLists = await getVisibleLists(userId);
+  const ownedSet = new Set(visibleLists.filter((l) => l.ownerId === userId).map((l) => l.id));
+
+  const cleanRequested = Array.from(
+    new Set(
+      requestedOwnedListIds
+        .map((n) => Number(n))
+        .filter((n) => Number.isInteger(n) && n > 0)
+    )
+  ).slice(0, 50);
+
+  if (cleanRequested.some((lid) => !ownedSet.has(lid))) {
+    return { status: 'forbidden_list' };
+  }
+
+  let allCurrentListIds: number[] = [];
+  let rawPrimaryListId = existing.listId;
+  if (activeDriver === 'mysql' && pool) {
+    const [mRows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT list_id FROM movies WHERE id = ? LIMIT 1',
+      [movieId]
+    );
+    if (!mRows[0]) return { status: 'not_found' };
+    rawPrimaryListId = Number(mRows[0].list_id);
+    const [mlmRows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT list_id FROM movie_list_memberships WHERE movie_id = ?',
+      [movieId]
+    );
+    allCurrentListIds = mlmRows.map((r) => Number(r.list_id));
+  } else {
+    const memMovie = mem.movies.find((x) => x.id === movieId);
+    if (!memMovie) return { status: 'not_found' };
+    rawPrimaryListId = memMovie.listId;
+    allCurrentListIds = mem.movieListMemberships
+      .filter((mlm) => mlm.movieId === movieId)
+      .map((mlm) => mlm.listId);
+  }
+  if (allCurrentListIds.length === 0) allCurrentListIds = [rawPrimaryListId];
+
+  // Strictly preserve all memberships not owned by this user (including other users' private/shared lists)
+  const preservedListIds = allCurrentListIds.filter((lid) => !ownedSet.has(lid));
+  const finalListIds = Array.from(new Set([...preservedListIds, ...cleanRequested]));
+
+  if (finalListIds.length === 0) {
+    return { status: 'empty_result' };
+  }
+
+  const nextPrimaryListId = finalListIds.includes(rawPrimaryListId)
+    ? rawPrimaryListId
+    : finalListIds[0];
+
+  if (activeDriver === 'mysql' && pool) {
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      if (nextPrimaryListId !== rawPrimaryListId) {
+        await conn.execute('UPDATE movies SET list_id = ? WHERE id = ?', [nextPrimaryListId, movieId]);
+      }
+      await conn.execute('DELETE FROM movie_list_memberships WHERE movie_id = ?', [movieId]);
+      for (const lid of finalListIds) {
+        await conn.execute(
+          'INSERT IGNORE INTO movie_list_memberships (movie_id, list_id) VALUES (?, ?)',
+          [movieId, lid]
+        );
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } else {
+    const m = mem.movies.find((x) => x.id === movieId);
+    if (m) m.listId = nextPrimaryListId;
+    mem.movieListMemberships = mem.movieListMemberships.filter((mlm) => mlm.movieId !== movieId);
+    for (const lid of finalListIds) {
+      mem.movieListMemberships.push({ movieId, listId: lid });
+    }
+  }
+
+  const updated = await getMovieByIdForUser(userId, movieId);
+  if (!updated) return { status: 'not_found' };
+  return { status: 'ok', movie: updated };
+}
+
+export async function addMoviesToOwnedList(
+  userId: number,
+  movieIds: number[],
+  targetListId: number
+): Promise<{ added: number; alreadyPresent: number; failed: number } | null> {
+  const visibleLists = await getVisibleLists(userId);
+  const ownsTarget = visibleLists.some((l) => l.id === targetListId && l.ownerId === userId);
+  if (!ownsTarget) return null;
+
+  const visibleMovies = await getVisibleMovies(userId);
+  const visibleMovieMap = new Map(visibleMovies.map((m) => [m.id, m]));
+
+  let added = 0;
+  let alreadyPresent = 0;
+  let failed = 0;
+
+  if (activeDriver === 'mysql' && pool) {
+    for (const movieId of movieIds) {
+      const m = visibleMovieMap.get(movieId);
+      if (!m) {
+        failed++;
+        continue;
+      }
+      if (m.listIds.includes(targetListId)) {
+        alreadyPresent++;
+        continue;
+      }
+      await pool.execute(
+        'INSERT IGNORE INTO movie_list_memberships (movie_id, list_id) VALUES (?, ?)',
+        [movieId, targetListId]
+      );
+      added++;
+    }
+  } else {
+    for (const movieId of movieIds) {
+      const m = visibleMovieMap.get(movieId);
+      if (!m) {
+        failed++;
+        continue;
+      }
+      const exists = mem.movieListMemberships.some(
+        (mlm) => mlm.movieId === movieId && mlm.listId === targetListId
+      );
+      if (exists) {
+        alreadyPresent++;
+      } else {
+        mem.movieListMemberships.push({ movieId, listId: targetListId });
+        added++;
+      }
+    }
+  }
+
+  return { added, alreadyPresent, failed };
+}
+
 // ---------- REVIEWS ----------
 export async function getMovieReviews(movieId: number): Promise<MovieReview[]> {
   await ensureDbReady();

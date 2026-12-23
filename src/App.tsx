@@ -292,6 +292,7 @@ export default function App() {
   const [bulkPlatformId, setBulkPlatformId] = useState<string>('');
   const [bulkGenre, setBulkGenre] = useState<string>('');
   const [bulkCustomGenre, setBulkCustomGenre] = useState<string>('');
+  const [bulkAddListId, setBulkAddListId] = useState<string>('');
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
 
@@ -492,7 +493,45 @@ export default function App() {
     setBulkPlatformId('');
     setBulkGenre('');
     setBulkCustomGenre('');
+    setBulkAddListId('');
     setBulkDeleteConfirmOpen(false);
+  };
+
+  const ownedLists = useMemo(
+    () => (user ? lists.filter((l) => l.ownerId === user.id) : []),
+    [lists, user]
+  );
+
+  const handleBulkAddToList = async () => {
+    const ids = Array.from(selectedMovieIds);
+    const targetListId = Number(bulkAddListId);
+    if (ids.length === 0 || !Number.isInteger(targetListId) || targetListId <= 0) return;
+    setBulkBusy(true);
+    setDataNotice(null);
+    try {
+      const res = await apiRequest<{ added: number; alreadyPresent: number; failed: number }>(
+        '/api/movies/bulk-add-to-list',
+        {
+          method: 'POST',
+          body: JSON.stringify({ movieIds: ids, listId: targetListId }),
+        }
+      );
+      await loadLibrary(false);
+      exitSelectMode();
+      const targetName = ownedLists.find((l) => l.id === targetListId)?.name || 'your list';
+      const parts: string[] = [];
+      parts.push(`Added ${res.added} ${res.added === 1 ? 'movie' : 'movies'} to "${targetName}"`);
+      if (res.alreadyPresent > 0) parts.push(`${res.alreadyPresent} already there`);
+      if (res.failed > 0) parts.push(`${res.failed} skipped`);
+      setDataNotice(`${parts.join(' · ')}.`);
+      window.setTimeout(() => setDataNotice(null), 4000);
+    } catch (err) {
+      setDataNotice(
+        err instanceof ApiError ? err.message : 'Unable to add selected movies to that list.'
+      );
+    } finally {
+      setBulkBusy(false);
+    }
   };
 
   const handleBulkGenreChange = async () => {
@@ -1281,6 +1320,32 @@ export default function App() {
                     >
                       {bulkBusy ? 'Working…' : 'Set Genre'}
                     </button>
+                    {ownedLists.length > 0 && (
+                      <>
+                        <select
+                          aria-label="Choose one of your lists to add selected movies"
+                          value={bulkAddListId}
+                          disabled={bulkBusy || selectedMovieIds.size === 0}
+                          onChange={(e) => setBulkAddListId(e.target.value)}
+                          className="min-h-[32px] sm:min-h-[36px] max-w-[140px] rounded-md sm:rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2 sm:px-2.5 text-[11px] sm:text-xs text-[#f4efe6] focus:border-[#d4943a] focus:outline-none disabled:opacity-50"
+                        >
+                          <option value="">My List…</option>
+                          {ownedLists.map((l) => (
+                            <option key={l.id} value={String(l.id)}>
+                              {l.name}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={bulkBusy || selectedMovieIds.size === 0 || bulkAddListId === ''}
+                          onClick={() => void handleBulkAddToList()}
+                          className="min-h-[32px] sm:min-h-[36px] px-2.5 sm:px-3 rounded-md sm:rounded-lg bg-[#1e3131] border border-[#5ea3a3]/50 text-[#9ee0e0] text-[11px] sm:text-xs font-semibold hover:bg-[#274040] disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {bulkBusy ? 'Adding…' : 'Add to List'}
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       disabled={bulkBusy || selectedMovieIds.size === 0}
@@ -1915,6 +1980,7 @@ export default function App() {
         movie={detailMovie}
         currentUser={user}
         users={users}
+        lists={lists}
         onClose={() => setDetailMovie(null)}
         onEdit={(m) => {
           setDetailMovie(null);
@@ -1923,6 +1989,15 @@ export default function App() {
           setAddModalOpen(true);
         }}
         onToggleWatched={(m) => void handleToggleWatched(m)}
+        onListsChanged={(updatedMovie) => {
+          setMovies((prev) =>
+            prev.map((m) => (m.id === updatedMovie.id ? updatedMovie : m))
+          );
+          setDetailMovie((prev) =>
+            prev && prev.id === updatedMovie.id ? updatedMovie : prev
+          );
+          void loadLibrary(false);
+        }}
         onDeleted={(deletedId) => {
           setMovies((prev) => prev.filter((m) => m.id !== deletedId));
           setSelectedMovieIds((prev) => {

@@ -18,6 +18,7 @@ import {
 } from './server/auth.ts';
 import { config, getBuildVersion } from './server/config.ts';
 import {
+  addMoviesToOwnedList,
   canUserSeeList,
   consumeEmailVerification,
   consumePasswordReset,
@@ -52,6 +53,7 @@ import {
   updateGroup,
   updateList,
   updateMovie,
+  updateMovieOwnedLists,
   updatePlatform,
   updateRecommendationStatus,
   updateUserAdmin,
@@ -1443,6 +1445,95 @@ app.post('/api/movies/bulk-posters', authRequired, async (req: AuthenticatedRequ
   } catch (err) {
     logger.error('Failed bulk poster scan', err, { userId });
     res.status(500).json({ error: 'Unable to scan posters for selected movies.' });
+  }
+});
+
+app.put('/api/movies/:id/my-lists', authRequired, async (req: AuthenticatedRequest, res) => {
+  const movieId = Number(req.params.id);
+  const userId = req.user!.id;
+  if (!Number.isInteger(movieId) || movieId <= 0) {
+    res.status(400).json({ error: 'Invalid movie ID.' });
+    return;
+  }
+  const rawListIds = Array.isArray(req.body?.listIds) ? req.body.listIds : null;
+  if (!rawListIds) {
+    res.status(400).json({ error: 'Please provide a list of shelf IDs.' });
+    return;
+  }
+  const listIds = Array.from(
+    new Set<number>(
+      rawListIds
+        .map((v: unknown) => Number(v))
+        .filter((n: number) => Number.isInteger(n) && n > 0)
+    )
+  ).slice(0, 50);
+
+  try {
+    const result = await updateMovieOwnedLists(userId, movieId, listIds);
+    if (result.status === 'not_found') {
+      res.status(404).json({ error: 'Movie not found or access denied.' });
+      return;
+    }
+    if (result.status === 'forbidden_list') {
+      res.status(403).json({ error: 'You can only add or remove movies from lists you own.' });
+      return;
+    }
+    if (result.status === 'empty_result') {
+      res.status(400).json({
+        error: 'A movie must stay in at least one list. Delete the movie if you want to remove it completely.',
+      });
+      return;
+    }
+    res.json({ movie: result.movie });
+  } catch (err) {
+    logger.error('Failed to update user lists for movie', err, { movieId, userId });
+    res.status(500).json({ error: 'Unable to update your lists for this movie.' });
+  }
+});
+
+app.post('/api/movies/bulk-add-to-list', authRequired, async (req: AuthenticatedRequest, res) => {
+  const userId = req.user!.id;
+  const targetListId = Number(req.body?.listId);
+  const rawIds = Array.isArray(req.body?.movieIds) ? req.body.movieIds : null;
+  if (!Number.isInteger(targetListId) || targetListId <= 0) {
+    res.status(400).json({ error: 'Choose one of your lists first.' });
+    return;
+  }
+  if (!rawIds || rawIds.length === 0) {
+    res.status(400).json({ error: 'Please select at least one movie to add.' });
+    return;
+  }
+  const movieIds = Array.from(
+    new Set<number>(
+      rawIds
+        .map((v: unknown) => Number(v))
+        .filter((n: number) => Number.isInteger(n) && n > 0)
+    )
+  );
+  if (movieIds.length === 0) {
+    res.status(400).json({ error: 'No valid movie IDs were provided.' });
+    return;
+  }
+  if (movieIds.length > 500) {
+    res.status(400).json({ error: 'Please add 500 movies or fewer at a time.' });
+    return;
+  }
+
+  try {
+    const result = await addMoviesToOwnedList(userId, movieIds, targetListId);
+    if (!result) {
+      res.status(403).json({ error: 'You can only bulk-add movies to lists you own.' });
+      return;
+    }
+    logger.info('Bulk add movies to owned list completed', {
+      userId,
+      targetListId,
+      ...result,
+    });
+    res.json(result);
+  } catch (err) {
+    logger.error('Failed bulk add to owned list', err, { userId, targetListId });
+    res.status(500).json({ error: 'Unable to add selected movies to that list.' });
   }
 });
 

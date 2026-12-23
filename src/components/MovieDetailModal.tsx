@@ -4,6 +4,7 @@ import {
   Disc3,
   ExternalLink,
   Film,
+  ListPlus,
   MapPin,
   Pencil,
   Play,
@@ -14,16 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
-import type { Movie, MovieReview, User } from '../types';
+import type { Movie, MovieList, MovieReview, User } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface MovieDetailModalProps {
   movie: Movie | null;
   currentUser: User;
   users: User[];
+  lists: MovieList[];
   onClose: () => void;
   onEdit: (movie: Movie) => void;
   onToggleWatched: (movie: Movie) => void;
+  onListsChanged: (movie: Movie) => void;
   onDeleted: (movieId: number) => void;
   onReviewChanged: (movieId: number, avgRating: number | null, reviewCount: number) => void;
   onRecommendationSent: () => void;
@@ -33,9 +36,11 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   movie,
   currentUser,
   users,
+  lists,
   onClose,
   onEdit,
   onToggleWatched,
+  onListsChanged,
   onDeleted,
   onReviewChanged,
   onRecommendationSent,
@@ -52,6 +57,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const [suggestUserId, setSuggestUserId] = useState<string>('');
   const [suggestMsg, setSuggestMsg] = useState('');
   const [sendingSuggest, setSendingSuggest] = useState(false);
+  const [myListsOpen, setMyListsOpen] = useState(false);
+  const [draftOwnedListIds, setDraftOwnedListIds] = useState<number[]>([]);
+  const [savingMyLists, setSavingMyLists] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -60,6 +68,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const [deleting, setDeleting] = useState(false);
 
   const otherUsers = users.filter((u) => u.id !== currentUser.id);
+  const ownedLists = lists.filter((l) => l.ownerId === currentUser.id);
 
   useEffect(() => {
     if (!movie) return;
@@ -67,6 +76,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setNotice(null);
     setSuggestOpen(false);
     setSuggestMsg('');
+    setMyListsOpen(false);
+    const memberIds = movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId];
+    const ownedSet = new Set(lists.filter((l) => l.ownerId === currentUser.id).map((l) => l.id));
+    setDraftOwnedListIds(memberIds.filter((id) => ownedSet.has(id)));
     setSuggestUserId(otherUsers[0] ? String(otherUsers[0].id) : '');
     setAvgRating(movie.avgRating);
     setReviewCount(movie.reviewCount);
@@ -196,6 +209,59 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
       setError(err instanceof ApiError ? err.message : 'Unable to send recommendation.');
     } finally {
       setSendingSuggest(false);
+    }
+  };
+
+  const movieMemberIds = movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId];
+  const ownedListIdSet = new Set(ownedLists.map((l) => l.id));
+  const currentOwnedIds = movieMemberIds.filter((id) => ownedListIdSet.has(id));
+  const otherUsersListCount = movieMemberIds.filter((id) => !ownedListIdSet.has(id)).length;
+  const isOtherUsersMovie = movie.addedBy !== currentUser.id;
+  const wouldLeaveEmpty = draftOwnedListIds.length === 0 && otherUsersListCount === 0;
+
+  const openMyListsPanel = () => {
+    setSuggestOpen(false);
+    setError(null);
+    setNotice(null);
+    if (!myListsOpen) {
+      setDraftOwnedListIds(currentOwnedIds);
+    }
+    setMyListsOpen((v) => !v);
+  };
+
+  const toggleDraftOwnedList = (listId: number) => {
+    setDraftOwnedListIds((prev) =>
+      prev.includes(listId) ? prev.filter((id) => id !== listId) : [...prev, listId]
+    );
+  };
+
+  const handleSaveMyLists = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (wouldLeaveEmpty) {
+      setError('A movie must stay in at least one list. Delete it if you want to remove it completely.');
+      return;
+    }
+    setSavingMyLists(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ movie: Movie }>(`/api/movies/${movie.id}/my-lists`, {
+        method: 'PUT',
+        body: JSON.stringify({ listIds: draftOwnedListIds }),
+      });
+      onListsChanged(res.movie);
+      setMyListsOpen(false);
+      setNotice(
+        draftOwnedListIds.length === 0
+          ? 'Removed from your lists.'
+          : draftOwnedListIds.length === 1
+            ? 'Saved to your list.'
+            : `Saved to ${draftOwnedListIds.length} of your lists.`
+      );
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update your lists.');
+    } finally {
+      setSavingMyLists(false);
     }
   };
 
@@ -378,10 +444,30 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </a>
                   )}
 
+                  <button
+                    type="button"
+                    onClick={openMyListsPanel}
+                    className={`min-h-[42px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                      currentOwnedIds.length === 0 && isOtherUsersMovie
+                        ? 'bg-[#1e3131] border border-[#5ea3a3]/55 text-[#9ee0e0] hover:bg-[#274040]'
+                        : myListsOpen
+                          ? 'bg-[#2e241b] border border-[#d4943a]/55 text-[#f0c078]'
+                          : 'bg-[#2a231d] border border-[#f4efe6]/12 text-[#f4efe6] hover:bg-[#382f27]'
+                    }`}
+                  >
+                    <ListPlus className="w-3.5 h-3.5" />
+                    {currentOwnedIds.length > 0
+                      ? `My Lists (${currentOwnedIds.length})`
+                      : 'Add to My Lists'}
+                  </button>
+
                   {otherUsers.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setSuggestOpen((v) => !v)}
+                      onClick={() => {
+                        setMyListsOpen(false);
+                        setSuggestOpen((v) => !v);
+                      }}
                       className="min-h-[42px] px-3.5 rounded-lg text-xs font-medium text-[#f4efe6] bg-[#2a231d] hover:bg-[#382f27] inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <Send className="w-3.5 h-3.5" />
@@ -407,6 +493,92 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     Delete
                   </button>
                 </div>
+
+                {myListsOpen && (
+                  <form
+                    onSubmit={handleSaveMyLists}
+                    className="mt-4 rounded-xl bg-[#14110f] border border-[#d4943a]/25 p-3.5 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#f0c078]">
+                        Save to your lists
+                      </span>
+                      {otherUsersListCount > 0 && (
+                        <span className="text-[11px] text-[#8f8576]">
+                          Other users&apos; lists stay unchanged
+                        </span>
+                      )}
+                    </div>
+
+                    {ownedLists.length === 0 ? (
+                      <p className="text-xs text-[#a59b8b]">
+                        You don&apos;t have any lists yet. Create a shelf in Lists &amp; Groups first.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                        {ownedLists.map((l) => {
+                          const checked = draftOwnedListIds.includes(l.id);
+                          return (
+                            <button
+                              key={l.id}
+                              type="button"
+                              role="checkbox"
+                              aria-checked={checked}
+                              onClick={() => toggleDraftOwnedList(l.id)}
+                              className={`w-full px-3 py-2 rounded-lg text-left text-sm flex items-center gap-2.5 border transition-colors ${
+                                checked
+                                  ? 'bg-[#2b221a] border-[#d4943a]/40 text-[#f4efe6] font-medium'
+                                  : 'bg-[#1a1613] border-[#f4efe6]/10 text-[#d8cfc0] hover:bg-[#231d18]'
+                              }`}
+                            >
+                              <span
+                                className={`w-4 h-4 rounded border shrink-0 flex items-center justify-center ${
+                                  checked
+                                    ? 'bg-[#d4943a] border-[#d4943a] text-[#14110f]'
+                                    : 'border-[#f4efe6]/30 bg-[#14110f]'
+                                }`}
+                                aria-hidden="true"
+                              >
+                                {checked && <Check className="w-3 h-3 stroke-[3]" />}
+                              </span>
+                              <span className="truncate flex-1">{l.name}</span>
+                              {l.shareScope !== 'private' && (
+                                <span className="text-[10px] text-[#a59b8b] shrink-0">
+                                  Shared
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {wouldLeaveEmpty && ownedLists.length > 0 && (
+                      <p className="text-[11px] text-[#f0a29a]">
+                        Keep at least one list selected (or delete the movie to remove it completely).
+                      </p>
+                    )}
+
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setMyListsOpen(false)}
+                        className="px-3 py-1.5 text-xs text-[#b8ae9e] hover:text-[#f4efe6]"
+                      >
+                        Cancel
+                      </button>
+                      {ownedLists.length > 0 && (
+                        <button
+                          type="submit"
+                          disabled={savingMyLists || wouldLeaveEmpty}
+                          className="px-4 py-1.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50"
+                        >
+                          {savingMyLists ? 'Saving…' : 'Save Lists'}
+                        </button>
+                      )}
+                    </div>
+                  </form>
+                )}
 
                 {suggestOpen && otherUsers.length > 0 && (
                   <form
