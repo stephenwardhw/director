@@ -12,6 +12,7 @@ import {
   Star,
   Trash2,
   Tv,
+  User as UserIcon,
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
@@ -277,7 +278,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         <div className="w-full sm:max-w-3xl max-h-[92dvh] flex flex-col rounded-t-2xl sm:rounded-2xl bg-[#1a1613] border border-[#f4efe6]/12 shadow-2xl overflow-hidden">
           <div className="flex items-center justify-between px-5 py-3.5 border-b border-[#f4efe6]/10 shrink-0">
             <span className="text-xs font-medium text-[#b8ae9e] truncate">
-              {movie.listNames && movie.listNames.length > 0 ? movie.listNames.join(', ') : movie.listName} · Added by {movie.addedByName}
+              {movie.listNames && movie.listNames.length > 0 ? movie.listNames.join(', ') : movie.listName}
             </span>
             <button
               type="button"
@@ -401,6 +402,16 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       Barcode: {movie.barcode}
                     </div>
                   )}
+                  <div className="flex items-center gap-2 text-xs text-[#a59b8b]">
+                    <UserIcon className="w-3.5 h-3.5 shrink-0 text-[#8f8576]" />
+                    <span>
+                      Created by{' '}
+                      <span className="font-medium text-[#e8dfcf]">{movie.addedByName}</span>
+                      {movie.addedBy === currentUser.id && (
+                        <span className="text-[#8f8576]"> (you)</span>
+                      )}
+                    </span>
+                  </div>
                 </div>
 
                 {/* Action buttons */}
