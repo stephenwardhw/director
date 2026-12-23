@@ -188,6 +188,7 @@ app.get('/api/health', async (_req, res) => {
 });
 
 app.get('/api/bootstrap', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   await ensureDbReady();
   const userCount = await countUsers();
   const clientIp = getClientIp(req);
@@ -2002,7 +2003,7 @@ app.delete('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-// Direct /admin path VPN guard
+// Direct /admin URL VPN / LAN guard (applies before SPA static fallback and Vite dev middleware)
 app.use('/admin', vpnGuardForAdmin);
 
 async function startServer() {

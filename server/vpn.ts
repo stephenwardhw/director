@@ -90,10 +90,93 @@ export function isIpAllowedForAdmin(clientIp: string): boolean {
   return config.adminAllowedCidrs.some((cidr) => ipMatchesCidr(clientIp, cidr));
 }
 
+const ADMIN_VPN_BLOCKED_HTML = `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>Admin Access Restricted · Director</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100dvh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #14110f;
+        color: #f4efe6;
+        font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 1.5rem;
+      }
+      .card {
+        max-width: 28rem;
+        width: 100%;
+        background: #1a1613;
+        border: 1px solid rgba(212, 148, 58, 0.35);
+        border-radius: 1rem;
+        padding: 2rem;
+        text-align: center;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
+      }
+      .badge {
+        display: inline-block;
+        font-size: 0.75rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #f0c078;
+        margin-bottom: 0.75rem;
+      }
+      h1 {
+        margin: 0 0 0.75rem;
+        font-size: 1.5rem;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+      }
+      p {
+        margin: 0 0 1.5rem;
+        color: #b8ae9e;
+        font-size: 0.925rem;
+        line-height: 1.5;
+      }
+      a {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 42px;
+        padding: 0 1.25rem;
+        border-radius: 0.5rem;
+        background: #d4943a;
+        color: #14110f;
+        text-decoration: none;
+        font-weight: 600;
+        font-size: 0.875rem;
+      }
+      a:hover { background: #e3a84f; }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="badge">Director · 403 Forbidden</div>
+      <h1>VPN or Local Network Required</h1>
+      <p>Administration pages at <strong>/admin</strong> are restricted to approved local network or VPN addresses.</p>
+      <a href="/">Back to Library</a>
+    </main>
+  </body>
+</html>`;
+
 export function vpnGuardForAdmin(req: Request, res: Response, next: NextFunction) {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
   const clientIp = getClientIp(req);
   if (isIpAllowedForAdmin(clientIp)) {
     next();
+    return;
+  }
+  const isApiRequest = req.baseUrl.startsWith('/api/') || req.originalUrl.startsWith('/api/');
+  if (!isApiRequest && req.accepts('html') === 'html') {
+    res.status(403).type('html').send(ADMIN_VPN_BLOCKED_HTML);
     return;
   }
   res.status(403).json({

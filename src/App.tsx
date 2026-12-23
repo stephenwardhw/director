@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   Check,
   CheckSquare,
   ChevronDown,
@@ -61,7 +62,7 @@ import type {
   UserGroup,
 } from './types';
 
-type ActiveTab = 'shelves' | 'lists' | 'picks' | 'admin';
+type ActiveTab = 'shelves' | 'lists' | 'picks';
 type OwnershipFilter = 'all' | 'mine' | 'shared';
 type WatchFilter = 'all' | 'unwatched' | 'watched';
 type SortOption =
@@ -158,7 +159,26 @@ export default function App() {
     return params.get('verifyToken');
   });
 
+  const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
   const [activeTab, setActiveTab] = useState<ActiveTab>('shelves');
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setPathname(window.location.pathname || '/');
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  const navigatePath = useCallback((nextPath: string) => {
+    if (window.location.pathname !== nextPath) {
+      window.history.pushState({}, '', nextPath);
+    }
+    setPathname(nextPath);
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  const isAdminRoute = /^\/admin(?:\/|$)/i.test(pathname);
   const [lists, setLists] = useState<MovieList[]>([]);
   const [movies, setMovies] = useState<Movie[]>([]);
   const [platforms, setPlatforms] = useState<Platform[]>([]);
@@ -859,6 +879,153 @@ export default function App() {
     );
   }
 
+  if (isAdminRoute) {
+    const handleBackToLibrary = (e: React.MouseEvent<HTMLAnchorElement>) => {
+      if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+        e.preventDefault();
+        navigatePath('/');
+      }
+    };
+
+    if (!bootstrap.adminVpnAllowed) {
+      return (
+        <div className="min-h-dvh flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl bg-[#1a1613] border border-[#d4943a]/35 p-8 text-center shadow-2xl">
+            <Shield className="w-10 h-10 text-[#d4943a] mx-auto mb-3" />
+            <div className="text-xs font-semibold uppercase tracking-wider text-[#f0c078] mb-2">
+              VPN or Local Network Required
+            </div>
+            <h1 className="font-display text-2xl tracking-wide text-[#f4efe6]">
+              Admin Access Restricted
+            </h1>
+            <p className="mt-2.5 text-sm text-[#b8ae9e] leading-relaxed">
+              Administration pages at <span className="font-mono text-[#f4efe6]">/admin</span> are restricted to approved local network or VPN addresses.
+            </p>
+            <a
+              href="/"
+              onClick={handleBackToLibrary}
+              className="mt-6 min-h-[42px] px-5 rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] transition-colors inline-flex items-center gap-2"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to Library
+            </a>
+          </div>
+        </div>
+      );
+    }
+
+    if (user.role !== 'admin') {
+      return (
+        <div className="min-h-dvh flex items-center justify-center p-6">
+          <div className="max-w-md w-full rounded-2xl bg-[#1a1613] border border-[#d4943a]/35 p-8 text-center shadow-2xl">
+            <Shield className="w-10 h-10 text-[#d4943a] mx-auto mb-3" />
+            <div className="text-xs font-semibold uppercase tracking-wider text-[#f0c078] mb-2">
+              Administrator Only
+            </div>
+            <h1 className="font-display text-2xl tracking-wide text-[#f4efe6]">
+              Access Denied
+            </h1>
+            <p className="mt-2.5 text-sm text-[#b8ae9e] leading-relaxed">
+              Your account ({user.name}) does not have administrator permissions to view <span className="font-mono text-[#f4efe6]">/admin</span>.
+            </p>
+            <a
+              href="/"
+              onClick={handleBackToLibrary}
+              className="mt-6 min-h-[42px] px-5 rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] transition-colors inline-flex items-center gap-2"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              Back to Library
+            </a>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="min-h-dvh flex flex-col pb-12">
+        <header className="sticky top-0 z-30 pt-safe border-b border-[#d4943a]/25 bg-[#14110f]/95 backdrop-blur-md">
+          <div className="max-w-[1440px] mx-auto h-12 sm:h-14 md:h-16 px-safe sm:px-6 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <a
+                href="/"
+                onClick={handleBackToLibrary}
+                className="flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-offset-4"
+              >
+                <DirectorIcon className="w-7 h-7 sm:w-8 sm:h-8 shrink-0" />
+                <span className="font-display text-lg sm:text-2xl tracking-wider uppercase text-[#f4efe6]">
+                  Director
+                </span>
+              </a>
+              <span className="text-[#f4efe6]/20" aria-hidden="true">/</span>
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#f0c078] whitespace-nowrap">
+                <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                Admin
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+              <button
+                type="button"
+                onClick={() => setProfileModalOpen(true)}
+                className="min-h-[34px] px-2.5 rounded-md text-xs font-medium text-[#d8cfc0] hover:text-[#f4efe6] hover:bg-[#241e19] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <UserIcon className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Profile</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="min-h-[34px] px-2.5 rounded-md text-xs font-medium text-[#d8cfc0] hover:text-[#f4efe6] hover:bg-[#241e19] inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Sign Out</span>
+              </button>
+              <a
+                href="/"
+                onClick={handleBackToLibrary}
+                className="min-h-[34px] sm:min-h-[38px] px-3 sm:px-4 rounded-md sm:rounded-lg bg-[#d4943a] text-[#14110f] text-xs sm:text-sm font-semibold hover:bg-[#e3a84f] transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="sm:hidden">Library</span>
+                <span className="hidden sm:inline">Back to Library</span>
+              </a>
+            </div>
+          </div>
+        </header>
+
+        <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 pt-5 sm:pt-8">
+          <AdminPanel
+            currentUser={user}
+            onDataChanged={() => loadLibrary(false)}
+          />
+        </main>
+
+        <footer className="max-w-[1440px] w-full mx-auto px-3 sm:px-6 mt-12 pt-5 border-t border-[#f4efe6]/8">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8f8576]">
+            <span>Director Administration · v{bootstrap.version}</span>
+            <span>
+              VPN Guard: {bootstrap.adminVpnEnforced ? 'Enforced' : 'Optional (.env)'}
+            </span>
+          </div>
+        </footer>
+
+        <ProfileModal
+          open={profileModalOpen}
+          user={user}
+          version={bootstrap.version}
+          onClose={() => setProfileModalOpen(false)}
+          onUserUpdated={(updatedUser) => {
+            setUser(updatedUser);
+            setUsers((prev) =>
+              prev.map((u) => (u.id === updatedUser.id ? updatedUser : u))
+            );
+          }}
+          onSignOut={handleLogout}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-dvh flex flex-col pb-20 md:pb-10">
       {/* Top Bar Contract: 3 zones — [Brand] — [Nav Links] — [1 Primary Action] */}
@@ -912,17 +1079,19 @@ export default function App() {
               Picks{pendingRecsCount > 0 ? ` (${pendingRecsCount})` : ''}
             </button>
             {user.role === 'admin' && bootstrap.adminVpnAllowed && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('admin')}
-                className={`whitespace-nowrap shrink-0 pb-0.5 border-b-2 transition-colors ${
-                  activeTab === 'admin'
-                    ? 'border-[#d4943a] text-[#f4efe6]'
-                    : 'border-transparent text-[#b8ae9e] hover:text-[#f4efe6]'
-                }`}
+              <a
+                href="/admin"
+                onClick={(e) => {
+                  if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+                    e.preventDefault();
+                    navigatePath('/admin');
+                  }
+                }}
+                className="whitespace-nowrap shrink-0 pb-0.5 border-b-2 border-transparent text-[#b8ae9e] hover:text-[#f4efe6] transition-colors inline-flex items-center gap-1.5"
               >
+                <Shield className="w-3.5 h-3.5" />
                 Admin
-              </button>
+              </a>
             )}
             <button
               type="button"
@@ -1854,13 +2023,6 @@ export default function App() {
             onRefresh={() => loadLibrary(false)}
           />
         )}
-
-        {activeTab === 'admin' && (
-          <AdminPanel
-            currentUser={user}
-            onDataChanged={() => loadLibrary(false)}
-          />
-        )}
       </main>
 
       {/* Quiet Desktop Footer with Account Controls & Build Number */}
@@ -1939,16 +2101,19 @@ export default function App() {
             <span>Picks{pendingRecsCount > 0 ? ` (${pendingRecsCount})` : ''}</span>
           </button>
           {user.role === 'admin' && bootstrap.adminVpnAllowed ? (
-            <button
-              type="button"
-              onClick={() => setActiveTab('admin')}
-              className={`min-h-[48px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
-                activeTab === 'admin' ? 'text-[#e3a84f]' : 'text-[#a59b8b]'
-              }`}
+            <a
+              href="/admin"
+              onClick={(e) => {
+                if (!e.metaKey && !e.ctrlKey && !e.shiftKey && e.button === 0) {
+                  e.preventDefault();
+                  navigatePath('/admin');
+                }
+              }}
+              className="min-h-[48px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[#a59b8b]"
             >
               <Shield className="w-5 h-5" />
               <span>Admin</span>
-            </button>
+            </a>
           ) : user.interfaceMode === 'advanced' ? (
             <button
               type="button"
