@@ -11,13 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
-import type { Movie, MovieList } from '../types';
+import type { Movie, MovieList, User } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface DuplicatesModalProps {
   open: boolean;
   movies: Movie[];
   lists: MovieList[];
+  currentUser: User;
   onClose: () => void;
   onEditMovie: (movie: Movie) => void;
   onChanged: () => Promise<void>;
@@ -119,6 +120,7 @@ export const DuplicatesModal: React.FC<DuplicatesModalProps> = ({
   open,
   movies,
   lists,
+  currentUser,
   onClose,
   onEditMovie,
   onChanged,
@@ -390,15 +392,17 @@ export const DuplicatesModal: React.FC<DuplicatesModalProps> = ({
                               </div>
 
                               <div className="flex items-center gap-1.5 shrink-0">
-                                <button
-                                  type="button"
-                                  title="Edit movie"
-                                  aria-label={`Edit ${m.title}`}
-                                  onClick={() => onEditMovie(m)}
-                                  className="min-w-[36px] min-h-[36px] rounded-lg bg-[#241e19] text-[#d8cfc0] hover:bg-[#342b23] flex items-center justify-center"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
+                                {(currentUser.role === 'admin' || m.addedBy === currentUser.id) && (
+                                  <button
+                                    type="button"
+                                    title="Edit movie"
+                                    aria-label={`Edit ${m.title}`}
+                                    onClick={() => onEditMovie(m)}
+                                    className="min-w-[36px] min-h-[36px] rounded-lg bg-[#241e19] text-[#d8cfc0] hover:bg-[#342b23] flex items-center justify-center"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   title="Delete this copy"

@@ -1053,6 +1053,16 @@ app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) 
       res.status(400).json({ error: 'Invalid movie ID.' });
       return;
     }
+    const isAdmin = req.user!.role === 'admin';
+    const existing = await getMovieByIdForUser(req.user!.id, id);
+    if (!existing) {
+      res.status(404).json({ error: 'Movie not found or access denied.' });
+      return;
+    }
+    if (!isAdmin && existing.addedBy !== req.user!.id) {
+      res.status(403).json({ error: 'Only the user who created this movie or an admin can edit it.' });
+      return;
+    }
     const patch: Record<string, unknown> = {};
     if (req.body?.listIds !== undefined) {
       const listIds = parseTargetListIds(req.body.listIds, undefined);
@@ -1090,7 +1100,7 @@ app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) 
     if (typeof req.body?.barcode === 'string') patch.barcode = req.body.barcode;
     if (req.body?.watched !== undefined) patch.watched = Boolean(req.body.watched);
 
-    const movie = await updateMovie(req.user!.id, id, patch);
+    const movie = await updateMovie(req.user!.id, id, patch, isAdmin);
     if (!movie) {
       res.status(404).json({ error: 'Movie not found or access denied.' });
       return;
@@ -1235,9 +1245,10 @@ app.post('/api/movies/bulk-platform', authRequired, async (req: AuthenticatedReq
     const updatedMovies: unknown[] = [];
     let failed = 0;
 
+    const isAdmin = req.user!.role === 'admin';
     for (const movieId of movieIds) {
       try {
-        const movie = await updateMovie(userId, movieId, { platformId });
+        const movie = await updateMovie(userId, movieId, { platformId }, isAdmin);
         if (movie) updatedMovies.push(movie);
         else failed++;
       } catch (itemErr) {
@@ -1298,9 +1309,10 @@ app.post('/api/movies/bulk-genre', authRequired, async (req: AuthenticatedReques
     const updatedMovies: unknown[] = [];
     let failed = 0;
 
+    const isAdmin = req.user!.role === 'admin';
     for (const movieId of movieIds) {
       try {
-        const movie = await updateMovie(userId, movieId, { genre });
+        const movie = await updateMovie(userId, movieId, { genre }, isAdmin);
         if (movie) updatedMovies.push(movie);
         else failed++;
       } catch (itemErr) {
@@ -1364,9 +1376,10 @@ app.post('/api/movies/bulk-posters', authRequired, async (req: AuthenticatedRequ
         const movieId = movieIds[idx];
         if (!movieId) continue;
 
+        const isAdmin = req.user!.role === 'admin';
         try {
           const existing = await getMovieByIdForUser(userId, movieId);
-          if (!existing) {
+          if (!existing || (!isAdmin && existing.addedBy !== userId)) {
             failed++;
             continue;
           }
@@ -1416,7 +1429,7 @@ app.post('/api/movies/bulk-posters', authRequired, async (req: AuthenticatedRequ
           if (!existing.imdbId && foundImdbId) patch.imdbId = foundImdbId;
           if (!existing.imdbUrl && foundImdbUrl) patch.imdbUrl = foundImdbUrl;
 
-          const updated = await updateMovie(userId, movieId, patch);
+          const updated = await updateMovie(userId, movieId, patch, isAdmin);
           if (updated) updatedMovies.push(updated);
           else failed++;
         } catch (itemErr) {

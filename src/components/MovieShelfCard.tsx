@@ -8,6 +8,7 @@ interface MovieShelfCardProps {
   isSharedShelf?: boolean;
   selectMode?: boolean;
   selected?: boolean;
+  canEdit?: boolean;
   onToggleSelect?: (movie: Movie) => void;
   onOpen: (movie: Movie) => void;
   onToggleWatched: (movie: Movie) => void;
@@ -25,6 +26,7 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
   isSharedShelf = false,
   selectMode = false,
   selected = false,
+  canEdit = true,
   onToggleSelect,
   onOpen,
   onToggleWatched,
@@ -117,33 +119,44 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
           </button>
         )}
 
-        {/* Top-right accessible watched checkbox (40px touch hitbox) */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            if (selectMode && onToggleSelect) {
-              onToggleSelect(movie);
-              return;
-            }
-            onToggleWatched(movie);
-          }}
-          aria-label={movie.watched ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`}
-          title={movie.watched ? 'Watched — click to mark unwatched' : 'Mark as watched'}
-          className={`absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px] ${
-            selectMode ? 'opacity-40 pointer-events-none' : ''
-          }`}
-        >
-          <span
-            className={`w-6 h-6 rounded border flex items-center justify-center transition-colors shadow-md ${
-              movie.watched
-                ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
-                : 'bg-black/65 border-[#f4efe6]/55 text-transparent hover:border-[#d4943a]'
+        {/* Top-right watched indicator (interactive only for creator or admin) */}
+        {canEdit ? (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (selectMode && onToggleSelect) {
+                onToggleSelect(movie);
+                return;
+              }
+              onToggleWatched(movie);
+            }}
+            aria-label={movie.watched ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`}
+            title={movie.watched ? 'Watched — click to mark unwatched' : 'Mark as watched'}
+            className={`absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px] ${
+              selectMode ? 'opacity-40 pointer-events-none' : ''
             }`}
           >
-            <Check className="w-3.5 h-3.5 stroke-[3]" />
-          </span>
-        </button>
+            <span
+              className={`w-6 h-6 rounded border flex items-center justify-center transition-colors shadow-md ${
+                movie.watched
+                  ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                  : 'bg-black/65 border-[#f4efe6]/55 text-transparent hover:border-[#d4943a]'
+              }`}
+            >
+              <Check className="w-3.5 h-3.5 stroke-[3]" />
+            </span>
+          </button>
+        ) : movie.watched ? (
+          <div
+            title="Watched"
+            className="pointer-events-none absolute top-0 right-0 p-2"
+          >
+            <span className="w-6 h-6 rounded border bg-[#d4943a]/90 border-[#f0c078] text-[#14110f] flex items-center justify-center shadow-md">
+              <Check className="w-3.5 h-3.5 stroke-[3]" />
+            </span>
+          </div>
+        ) : null}
 
         {/* Bottom rating / watched text inside sleeve */}
         <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-2 text-[11px] font-medium">

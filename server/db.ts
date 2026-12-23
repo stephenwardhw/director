@@ -520,6 +520,28 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
     await p.query('ALTER TABLE users ADD COLUMN collapsed_list_ids TEXT NULL');
   }
 
+  // Track one-time data migrations so historical backfills do not overwrite future records
+  await p.query(
+    `CREATE TABLE IF NOT EXISTS app_migrations (
+      id VARCHAR(100) PRIMARY KEY,
+      applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
+  const migrationId = 'movies_added_by_from_list_owner_v1';
+  const [migRows] = await p.execute<mysql.RowDataPacket[]>(
+    'SELECT id FROM app_migrations WHERE id = ? LIMIT 1',
+    [migrationId]
+  );
+  if (migRows.length === 0) {
+    await p.query(
+      `UPDATE movies m
+       JOIN movie_lists l ON l.id = m.list_id
+       SET m.added_by = l.owner_id
+       WHERE m.added_by <> l.owner_id`
+    );
+    await p.execute('INSERT IGNORE INTO app_migrations (id) VALUES (?)', [migrationId]);
+  }
+
   const [existing] = await p.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM platforms');
   const count = Number(existing[0]?.cnt || 0);
   if (count === 0) {
@@ -1773,9 +1795,15 @@ export async function createMovie(userId: number, input: MovieInput): Promise<Mo
   return (await getMovieByIdForUser(userId, movieId))!;
 }
 
-export async function updateMovie(userId: number, movieId: number, input: Partial<MovieInput>): Promise<Movie | null> {
+export async function updateMovie(
+  userId: number,
+  movieId: number,
+  input: Partial<MovieInput>,
+  isAdmin = false
+): Promise<Movie | null> {
   const existing = await getMovieByIdForUser(userId, movieId);
   if (!existing) return null;
+  if (!isAdmin && existing.addedBy !== userId) return null;
 
   const visibleLists = await getVisibleLists(userId);
   const visibleSet = new Set(visibleLists.map((l) => l.id));

@@ -422,6 +422,7 @@ export default function App() {
   };
 
   const handleToggleWatched = async (movie: Movie) => {
+    if (!user || (user.role !== 'admin' && movie.addedBy !== user.id)) return;
     const nextWatched = !movie.watched;
     setMovies((prev) =>
       prev.map((m) => (m.id === movie.id ? { ...m, watched: nextWatched } : m))
@@ -1612,6 +1613,7 @@ export default function App() {
                                         isSharedShelf={list.isSharedWithMe}
                                         selectMode={selectMode}
                                         selected={selectedMovieIds.has(movie.id)}
+                                        canEdit={user.role === 'admin' || movie.addedBy === user.id}
                                         onToggleSelect={(m) => toggleMovieSelected(m.id)}
                                         onOpen={(m) => setDetailMovie(m)}
                                         onToggleWatched={(m) => void handleToggleWatched(m)}
@@ -1721,21 +1723,34 @@ export default function App() {
                               </td>
                             )}
                             <td className="py-2.5 px-4">
-                              <button
-                                type="button"
-                                aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  void handleToggleWatched(m);
-                                }}
-                                className={`w-6 h-6 rounded border flex items-center justify-center ${
-                                  m.watched
-                                    ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
-                                    : 'border-[#f4efe6]/40 text-transparent'
-                                }`}
-                              >
-                                <Check className="w-3.5 h-3.5 stroke-[3]" />
-                              </button>
+                              {user.role === 'admin' || m.addedBy === user.id ? (
+                                <button
+                                  type="button"
+                                  aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleToggleWatched(m);
+                                  }}
+                                  className={`w-6 h-6 rounded border flex items-center justify-center ${
+                                    m.watched
+                                      ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                                      : 'border-[#f4efe6]/40 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                </button>
+                              ) : (
+                                <span
+                                  aria-label={m.watched ? 'Watched' : 'Unwatched'}
+                                  className={`w-6 h-6 rounded border flex items-center justify-center ${
+                                    m.watched
+                                      ? 'bg-[#d4943a]/80 border-[#f0c078] text-[#14110f]'
+                                      : 'border-[#f4efe6]/20 text-transparent'
+                                  }`}
+                                >
+                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
+                                </span>
+                              )}
                             </td>
                             <td className="py-2.5 px-4">
                               <div className="font-semibold text-[#f4efe6]">
@@ -2032,6 +2047,7 @@ export default function App() {
         open={duplicatesModalOpen}
         movies={movies}
         lists={lists}
+        currentUser={user}
         onClose={() => setDuplicatesModalOpen(false)}
         onEditMovie={(m) => {
           setDuplicatesModalOpen(false);

@@ -217,6 +217,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const currentOwnedIds = movieMemberIds.filter((id) => ownedListIdSet.has(id));
   const otherUsersListCount = movieMemberIds.filter((id) => !ownedListIdSet.has(id)).length;
   const isOtherUsersMovie = movie.addedBy !== currentUser.id;
+  const canEdit = currentUser.role === 'admin' || movie.addedBy === currentUser.id;
   const wouldLeaveEmpty = draftOwnedListIds.length === 0 && otherUsersListCount === 0;
 
   const openMyListsPanel = () => {
@@ -417,20 +418,27 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </a>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => onToggleWatched(movie)}
-                    className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-                      movie.watched && !platformLink
-                        ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
-                        : movie.watched
-                          ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
-                          : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
-                    }`}
-                  >
-                    <Check className="w-4 h-4" />
-                    {movie.watched ? 'Watched' : 'Mark Watched'}
-                  </button>
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      onClick={() => onToggleWatched(movie)}
+                      className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                        movie.watched && !platformLink
+                          ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
+                          : movie.watched
+                            ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
+                            : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
+                      }`}
+                    >
+                      <Check className="w-4 h-4" />
+                      {movie.watched ? 'Watched' : 'Mark Watched'}
+                    </button>
+                  ) : movie.watched ? (
+                    <span className="min-h-[42px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-[#2e241b]/70 text-[#f0c078] border border-[#d4943a]/30 whitespace-nowrap">
+                      <Check className="w-4 h-4" />
+                      Watched
+                    </span>
+                  ) : null}
 
                   {imdbLink && (
                     <a
@@ -475,14 +483,16 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => onEdit(movie)}
-                    className="min-h-[42px] px-3.5 rounded-lg text-xs font-medium text-[#f4efe6] bg-[#2a231d] hover:bg-[#382f27] inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                    Edit
-                  </button>
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => onEdit(movie)}
+                      className="min-h-[42px] px-3.5 rounded-lg text-xs font-medium text-[#f4efe6] bg-[#2a231d] hover:bg-[#382f27] inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      Edit
+                    </button>
+                  )}
 
                   <button
                     type="button"
