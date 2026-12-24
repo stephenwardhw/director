@@ -131,6 +131,7 @@ interface MemoryStore {
     status: 'pending' | 'added' | 'dismissed';
     createdAt: string;
   }>;
+  settings: Record<string, string>;
 }
 
 const mem: MemoryStore = {
@@ -147,6 +148,7 @@ const mem: MemoryStore = {
   movieListMemberships: [],
   reviews: [],
   recommendations: [],
+  settings: {},
 };
 
 function nextId(table: string): number {
@@ -525,6 +527,15 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
     `CREATE TABLE IF NOT EXISTS app_migrations (
       id VARCHAR(100) PRIMARY KEY,
       applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
+  );
+
+  // Store admin-editable application settings (e.g., email templates)
+  await p.query(
+    `CREATE TABLE IF NOT EXISTS app_settings (
+      setting_key VARCHAR(100) PRIMARY KEY,
+      setting_value TEXT NOT NULL,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`
   );
   const migrationId = 'movies_added_by_from_list_owner_v1';
@@ -2382,3 +2393,41 @@ export async function deleteRecommendation(recId: number, userId: number, isAdmi
   );
   return mem.recommendations.length < before;
 }
+
+// ---------- APP SETTINGS ----------
+export async function getAppSetting(key: string): Promise<string | null> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT setting_value FROM app_settings WHERE setting_key = ? LIMIT 1',
+      [key]
+    );
+    if (rows.length === 0) return null;
+    return String(rows[0].setting_value ?? '');
+  }
+  return Object.prototype.hasOwnProperty.call(mem.settings, key) ? mem.settings[key] : null;
+}
+
+export async function setAppSetting(key: string, value: string): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute(
+      `INSERT INTO app_settings (setting_key, setting_value)
+       VALUES (?, ?)
+       ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)`,
+      [key, value]
+    );
+    return;
+  }
+  mem.settings[key] = value;
+}
+
+export async function deleteAppSetting(key: string): Promise<void> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    await pool.execute('DELETE FROM app_settings WHERE setting_key = ?', [key]);
+    return;
+  }
+  delete mem.settings[key];
+}
+

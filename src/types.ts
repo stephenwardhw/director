@@ -139,6 +139,11 @@ export interface ImdbMatch {
   type: string;
 }
 
+export interface RecommendationEmailTemplate {
+  subject: string;
+  body: string;
+}
+
 export interface AdminOverview {
   version: string;
   storageDriver: 'mysql' | 'memory';
@@ -152,4 +157,7 @@ export interface AdminOverview {
   platformCount: number;
   users: User[];
   platforms: Platform[];
+  recommendationEmailTemplate: RecommendationEmailTemplate;
+  defaultRecommendationEmailTemplate: RecommendationEmailTemplate;
 }
+

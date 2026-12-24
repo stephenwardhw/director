@@ -158,6 +158,18 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('verifyToken');
   });
+  const [pendingMovieId, setPendingMovieId] = useState<number | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('movieId');
+    if (!raw) return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  });
+  const [pendingTab, setPendingTab] = useState<ActiveTab | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const tab = params.get('tab');
+    return tab === 'picks' || tab === 'lists' || tab === 'shelves' ? tab : null;
+  });
 
   const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
   const [activeTab, setActiveTab] = useState<ActiveTab>('shelves');
@@ -190,6 +202,7 @@ export default function App() {
   }>({ incoming: [], sent: [] });
 
   const [loadingData, setLoadingData] = useState(false);
+  const [libraryLoadedOnce, setLibraryLoadedOnce] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [dataNotice, setDataNotice] = useState<string | null>(null);
   const [usingCachedData, setUsingCachedData] = useState(false);
@@ -414,6 +427,7 @@ export default function App() {
       }
     } finally {
       setLoadingData(false);
+      setLibraryLoadedOnce(true);
       setRefreshing(false);
     }
   }, []);
@@ -421,8 +435,40 @@ export default function App() {
   useEffect(() => {
     if (user) {
       void loadLibrary(false);
+    } else {
+      setLibraryLoadedOnce(false);
     }
   }, [user, loadLibrary]);
+
+  // Open deep-linked movie or tab (e.g. from suggestion emails) once library data is loaded
+  useEffect(() => {
+    if (!user || isAdminRoute || !libraryLoadedOnce || loadingData) return;
+
+    if (pendingMovieId !== null) {
+      const target = movies.find((m) => m.id === pendingMovieId);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('movieId');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      setPendingMovieId(null);
+      if (target) {
+        setActiveTab('shelves');
+        setDetailMovie(target);
+      } else {
+        setActiveTab('picks');
+        setDataNotice('That movie link is not on your current shelves. Check Recommended For You below.');
+      }
+      return;
+    }
+
+    if (pendingTab !== null) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('tab');
+      url.searchParams.delete('recId');
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      setActiveTab(pendingTab);
+      setPendingTab(null);
+    }
+  }, [user, isAdminRoute, libraryLoadedOnce, loadingData, movies, pendingMovieId, pendingTab]);
 
   const handleLogout = () => {
     void apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {

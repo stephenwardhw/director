@@ -124,20 +124,24 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
     setError(null);
     setNotice(null);
     try {
-      await apiRequest('/api/recommendations', {
-        method: 'POST',
-        body: JSON.stringify({
-          toUserId: Number(toUserId),
-          title: title.trim(),
-          year: year ? Number(year) : null,
-          platformId: platformId ? Number(platformId) : null,
-          platformUrl: platformUrl.trim(),
-          posterUrl: posterUrl.trim(),
-          imdbId: imdbId.trim(),
-          imdbUrl: imdbUrl.trim(),
-          message: message.trim(),
-        }),
-      });
+      const res = await apiRequest<{ emailSent?: boolean; emailStatus?: 'sent' | 'unavailable' | 'failed' }>(
+        '/api/recommendations',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            toUserId: Number(toUserId),
+            movieId: selectedLibraryMovie?.id ?? undefined,
+            title: title.trim(),
+            year: year ? Number(year) : null,
+            platformId: platformId ? Number(platformId) : null,
+            platformUrl: platformUrl.trim(),
+            posterUrl: posterUrl.trim(),
+            imdbId: imdbId.trim(),
+            imdbUrl: imdbUrl.trim(),
+            message: message.trim(),
+          }),
+        }
+      );
       setSelectedLibraryMovie(null);
       setLibraryQuery('');
       setTitle('');
@@ -148,7 +152,13 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
       setImdbId('');
       setImdbUrl('');
       setMessage('');
-      setNotice('Suggestion sent.');
+      if (res.emailStatus === 'sent') {
+        setNotice('Suggestion sent and notification email delivered.');
+      } else if (res.emailStatus === 'failed') {
+        setNotice('Suggestion saved, though the notification email could not be sent.');
+      } else {
+        setNotice('Suggestion sent.');
+      }
       await onRefresh();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to send suggestion.');

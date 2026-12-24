@@ -188,23 +188,33 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setError(null);
     setNotice(null);
     try {
-      await apiRequest('/api/recommendations', {
-        method: 'POST',
-        body: JSON.stringify({
-          toUserId: Number(suggestUserId),
-          title: movie.title,
-          year: movie.year,
-          posterUrl: movie.posterUrl,
-          imdbId: movie.imdbId,
-          imdbUrl: movie.imdbUrl,
-          platformId: movie.platformId,
-          platformUrl: movie.platformUrl,
-          message: suggestMsg.trim(),
-        }),
-      });
+      const res = await apiRequest<{ emailSent?: boolean; emailStatus?: 'sent' | 'unavailable' | 'failed' }>(
+        '/api/recommendations',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            toUserId: Number(suggestUserId),
+            movieId: movie.id,
+            title: movie.title,
+            year: movie.year,
+            posterUrl: movie.posterUrl,
+            imdbId: movie.imdbId,
+            imdbUrl: movie.imdbUrl,
+            platformId: movie.platformId,
+            platformUrl: movie.platformUrl,
+            message: suggestMsg.trim(),
+          }),
+        }
+      );
       setSuggestOpen(false);
       setSuggestMsg('');
-      setNotice('Movie recommendation sent.');
+      if (res.emailStatus === 'sent') {
+        setNotice('Movie recommendation sent and emailed.');
+      } else if (res.emailStatus === 'failed') {
+        setNotice('Movie recommendation saved, though the email could not be sent.');
+      } else {
+        setNotice('Movie recommendation sent.');
+      }
       onRecommendationSent();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to send recommendation.');

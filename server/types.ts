@@ -140,3 +140,9 @@ export interface ImdbMatch {
   type: string;
   synopsis?: string;
 }
+
+export interface RecommendationEmailTemplate {
+  subject: string;
+  body: string;
+}
+

@@ -31,6 +31,7 @@ import {
   createPlatform,
   createRecommendation,
   createUser,
+  deleteAppSetting,
   deleteGroup,
   deleteList,
   deleteMovie,
@@ -41,6 +42,7 @@ import {
   ensureDbReady,
   getAllPlatforms,
   getAllUsers,
+  getAppSetting,
   getMovieByIdForUser,
   getMovieReviews,
   getRecommendationsForUser,
@@ -50,6 +52,7 @@ import {
   getUserGroups,
   getVisibleLists,
   getVisibleMovies,
+  setAppSetting,
   updateGroup,
   updateList,
   updateMovie,
@@ -72,11 +75,17 @@ import {
   searchImdbByTitle,
 } from './server/lookups.ts';
 import {
+  DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE,
+  MAX_EMAIL_BODY_LENGTH,
+  MAX_EMAIL_SUBJECT_LENGTH,
+  RECOMMENDATION_EMAIL_TEMPLATE_KEY,
   isSmtpConfigured,
+  normalizeRecommendationEmailTemplate,
   sendEmailVerificationEmail,
   sendPasswordResetEmail,
+  sendRecommendationEmail,
 } from './server/mail.ts';
-import type { InterfaceMode, ShareScope } from './server/types.ts';
+import type { InterfaceMode, RecommendationEmailTemplate, ShareScope } from './server/types.ts';
 import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
 import { logger, sanitizeLogPath } from './server/logger.ts';
 
@@ -148,6 +157,27 @@ function isEmailVerificationRequired(): boolean {
   return isSmtpConfigured();
 }
 
+function getPublicBaseUrl(req: express.Request): string {
+  if (config.appUrl && isSafeHttpUrl(config.appUrl)) {
+    return config.appUrl.replace(/\/+$/, '');
+  }
+  const proto = req.protocol === 'https' ? 'https' : 'http';
+  const rawHost = (req.get('host') || '').trim();
+  const safeHost = /^[a-zA-Z0-9.:-]+$/.test(rawHost) ? rawHost : `localhost:${config.port}`;
+  return `${proto}://${safeHost}`;
+}
+
+async function getStoredRecommendationEmailTemplate(): Promise<RecommendationEmailTemplate> {
+  const raw = await getAppSetting(RECOMMENDATION_EMAIL_TEMPLATE_KEY);
+  if (!raw) return DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE;
+  try {
+    const parsed = JSON.parse(raw) as Partial<RecommendationEmailTemplate>;
+    return normalizeRecommendationEmailTemplate(parsed);
+  } catch {
+    return DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE;
+  }
+}
+
 async function issueAndSendVerificationEmail(
   req: express.Request,
   user: { id: number; email: string; name: string }
@@ -157,7 +187,7 @@ async function issueAndSendVerificationEmail(
   if (!isSmtpConfigured()) {
     return { sent: false, smtpConfigured: false };
   }
-  const baseUrl = config.appUrl || `${req.protocol}://${req.get('host')}`;
+  const baseUrl = getPublicBaseUrl(req);
   const verifyUrl = `${baseUrl}/?verifyToken=${encodeURIComponent(raw)}`;
   try {
     await sendEmailVerificationEmail(user.email, user.name, verifyUrl);
@@ -1628,6 +1658,19 @@ app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest,
       res.status(404).json({ error: 'Recipient account not found.' });
       return;
     }
+
+    const rawMovieId = parseOptionalInt(req.body?.movieId);
+    let linkableMovieId: number | null = null;
+    if (rawMovieId && rawMovieId > 0) {
+      const senderCanSee = await getMovieByIdForUser(req.user!.id, rawMovieId);
+      if (senderCanSee) {
+        const recipientCanSee = await getMovieByIdForUser(targetUser.id, rawMovieId);
+        if (recipientCanSee) {
+          linkableMovieId = recipientCanSee.id;
+        }
+      }
+    }
+
     const recommendation = await createRecommendation(req.user!.id, {
       toUserId,
       title,
@@ -1639,8 +1682,59 @@ app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest,
       platformUrl: sanitizeUrl(req.body?.platformUrl),
       message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 500) : '',
     });
-    res.status(201).json({ recommendation });
-  } catch {
+
+    const baseUrl = getPublicBaseUrl(req);
+    const recommendationsUrl = `${baseUrl}/?tab=picks&recId=${encodeURIComponent(String(recommendation.id))}`;
+    const movieUrl = linkableMovieId
+      ? `${baseUrl}/?movieId=${encodeURIComponent(String(linkableMovieId))}`
+      : recommendationsUrl;
+
+    let emailSent = false;
+    let emailStatus: 'sent' | 'unavailable' | 'failed' = 'unavailable';
+    try {
+      const template = await getStoredRecommendationEmailTemplate();
+      const mailResult = await sendRecommendationEmail(targetUser.email, template, {
+        recipientName: targetUser.name,
+        senderName: req.user!.name,
+        movieTitle: recommendation.title,
+        movieYear: recommendation.year,
+        movieUrl,
+        recommendationsUrl,
+        message: recommendation.message,
+        platformName: recommendation.platformName,
+        platformUrl: recommendation.platformUrl,
+      });
+      emailSent = mailResult.sent;
+      emailStatus = mailResult.sent ? 'sent' : 'unavailable';
+    } catch (mailErr) {
+      emailStatus = 'failed';
+      logger.error('Movie suggestion email failed', mailErr, {
+        recommendationId: recommendation.id,
+        fromUserId: req.user!.id,
+        toUserId: targetUser.id,
+        toEmail: targetUser.email,
+        title: recommendation.title,
+      });
+    }
+
+    logger.info('Movie suggestion sent', {
+      recommendationId: recommendation.id,
+      fromUserId: req.user!.id,
+      fromUserName: req.user!.name,
+      toUserId: targetUser.id,
+      toUserName: targetUser.name,
+      toEmail: targetUser.email,
+      title: recommendation.title,
+      year: recommendation.year,
+      movieId: linkableMovieId,
+      movieUrl,
+      emailSent,
+      emailStatus,
+    });
+
+    res.status(201).json({ recommendation, emailSent, emailStatus });
+  } catch (err) {
+    logger.error('Failed to send recommendation', err, { userId: req.user?.id });
     res.status(500).json({ error: 'Unable to send recommendation.' });
   }
 });
@@ -1750,7 +1844,11 @@ app.post('/api/lookup/share-link', authRequired, async (req, res) => {
 app.use('/api/admin', vpnGuardForAdmin, authRequired, requireAdmin);
 
 app.get('/api/admin/overview', async (req, res) => {
-  const [users, platforms] = await Promise.all([getAllUsers(), getAllPlatforms()]);
+  const [users, platforms, recommendationEmailTemplate] = await Promise.all([
+    getAllUsers(),
+    getAllPlatforms(),
+    getStoredRecommendationEmailTemplate(),
+  ]);
   const storage = getStorageStatus();
   res.json({
     version: getBuildVersion(),
@@ -1765,7 +1863,53 @@ app.get('/api/admin/overview', async (req, res) => {
     platformCount: platforms.length,
     users,
     platforms,
+    recommendationEmailTemplate,
+    defaultRecommendationEmailTemplate: DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE,
   });
+});
+
+app.put('/api/admin/email-templates/recommendation', async (req: AuthenticatedRequest, res) => {
+  try {
+    const rawSubject = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
+    const rawBody = typeof req.body?.body === 'string' ? req.body.body.trim() : '';
+    if (!rawSubject) {
+      res.status(400).json({ error: 'Email subject cannot be empty.' });
+      return;
+    }
+    if (!rawBody) {
+      res.status(400).json({ error: 'Email body cannot be empty.' });
+      return;
+    }
+    if (rawSubject.length > MAX_EMAIL_SUBJECT_LENGTH) {
+      res.status(400).json({ error: `Email subject must be ${MAX_EMAIL_SUBJECT_LENGTH} characters or fewer.` });
+      return;
+    }
+    if (rawBody.length > MAX_EMAIL_BODY_LENGTH) {
+      res.status(400).json({ error: `Email body must be ${MAX_EMAIL_BODY_LENGTH} characters or fewer.` });
+      return;
+    }
+    const template = normalizeRecommendationEmailTemplate({ subject: rawSubject, body: rawBody });
+    await setAppSetting(RECOMMENDATION_EMAIL_TEMPLATE_KEY, JSON.stringify(template));
+    logger.info('Recommendation email template updated', { adminId: req.user?.id });
+    res.json({ template, message: 'Recommendation email template saved.' });
+  } catch (err) {
+    logger.error('Failed to update recommendation email template', err, { adminId: req.user?.id });
+    res.status(500).json({ error: 'Unable to save email template.' });
+  }
+});
+
+app.post('/api/admin/email-templates/recommendation/reset', async (req: AuthenticatedRequest, res) => {
+  try {
+    await deleteAppSetting(RECOMMENDATION_EMAIL_TEMPLATE_KEY);
+    logger.info('Recommendation email template reset to default', { adminId: req.user?.id });
+    res.json({
+      template: DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE,
+      message: 'Recommendation email template reset to default.',
+    });
+  } catch (err) {
+    logger.error('Failed to reset recommendation email template', err, { adminId: req.user?.id });
+    res.status(500).json({ error: 'Unable to reset email template.' });
+  }
 });
 
 app.post('/api/admin/platforms', async (req, res) => {

@@ -1,18 +1,80 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  LayoutDashboard,
   Mail,
   Pencil,
   Plus,
+  RotateCcw,
+  Save,
   Shield,
   Trash2,
+  Tv,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
-import type { AdminOverview, Platform, User } from '../types';
+import type { AdminOverview, Platform, RecommendationEmailTemplate, User } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
+
+type AdminTab = 'overview' | 'users' | 'platforms' | 'emails';
+
+const ADMIN_TABS: AdminTab[] = ['overview', 'users', 'platforms', 'emails'];
+
+const EMAIL_PLACEHOLDERS: Array<{ token: string; label: string }> = [
+  { token: '{{recipientName}}', label: 'Recipient name' },
+  { token: '{{senderName}}', label: 'Sender name' },
+  { token: '{{movieTitle}}', label: 'Movie title' },
+  { token: '{{movieYear}}', label: 'Release year' },
+  { token: '{{movieTitleWithYear}}', label: 'Title (Year)' },
+  { token: '{{messageBlock}}', label: 'Formatted note block' },
+  { token: '{{message}}', label: 'Raw note text' },
+  { token: '{{movieUrl}}', label: 'Link to movie on Director' },
+  { token: '{{recommendationsUrl}}', label: 'Link to Picks tab' },
+  { token: '{{platformBlock}}', label: 'Formatted watch line' },
+  { token: '{{platformName}}', label: 'Platform name' },
+  { token: '{{platformUrl}}', label: 'Streaming URL' },
+];
+
+const SAMPLE_PREVIEW_TOKENS: Record<string, string> = {
+  recipientName: 'Jordan',
+  senderName: 'Alex',
+  movieTitle: 'Blade Runner',
+  movieYear: '1982',
+  movieTitleWithYear: 'Blade Runner (1982)',
+  message: 'Think you will love the cinematography and score.',
+  messageBlock: 'Message from Alex:\n"Think you will love the cinematography and score."\n\n',
+  platformName: 'Max',
+  platformUrl: 'https://www.max.com',
+  platformBlock: 'Where to watch: Max (https://www.max.com)\n\n',
+  movieUrl: 'https://director.example.com/?movieId=42',
+  recommendationsUrl: 'https://director.example.com/?tab=picks&recId=7',
+};
+
+function applyPreviewTokens(raw: string): string {
+  return raw
+    .replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (match, key: string) =>
+      Object.prototype.hasOwnProperty.call(SAMPLE_PREVIEW_TOKENS, key)
+        ? SAMPLE_PREVIEW_TOKENS[key]
+        : match
+    )
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function getInitialAdminTab(): AdminTab {
+  try {
+    const raw = new URLSearchParams(window.location.search).get('tab');
+    if (raw && ADMIN_TABS.includes(raw as AdminTab)) {
+      return raw as AdminTab;
+    }
+  } catch {
+    // Ignore URL parsing errors
+  }
+  return 'overview';
+}
 
 interface AdminPanelProps {
   currentUser: User;
@@ -20,6 +82,7 @@ interface AdminPanelProps {
 }
 
 export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChanged }) => {
+  const [activeTab, setActiveTab] = useState<AdminTab>(getInitialAdminTab);
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [blockedError, setBlockedError] = useState<string | null>(null);
@@ -42,19 +105,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
   const [sendVerification, setSendVerification] = useState(false);
   const [userFormError, setUserFormError] = useState<string | null>(null);
 
-  const [deleteTarget, setDeleteTarget] = useState<
+  // Email template editor state
+  const [emailSubject, setEmailSubject] = useState('');
+  const [emailBody, setEmailBody] = useState('');
+  const [emailDirty, setEmailDirty] = useState(false);
+  const [lastFocusedField, setLastFocusedField] = useState<'subject' | 'body'>('body');
+  const subjectInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const [confirmTarget, setConfirmTarget] = useState<
     | { kind: 'platform'; item: Platform }
     | { kind: 'user'; item: User }
+    | { kind: 'reset-email-template' }
     | null
   >(null);
   const [busy, setBusy] = useState(false);
 
-  const loadOverview = async () => {
-    setLoading(true);
+  const selectTab = (tab: AdminTab) => {
+    setActiveTab(tab);
+    setError(null);
+    try {
+      const url = new URL(window.location.href);
+      if (tab === 'overview') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', tab);
+      }
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore history errors
+    }
+  };
+
+  const loadOverview = async (syncEmailTemplate = false) => {
+    setLoading((prev) => (overview ? prev : true));
     setBlockedError(null);
     try {
       const data = await apiRequest<AdminOverview>('/api/admin/overview');
       setOverview(data);
+      if (syncEmailTemplate || !emailDirty) {
+        setEmailSubject(data.recommendationEmailTemplate.subject);
+        setEmailBody(data.recommendationEmailTemplate.body);
+        setEmailDirty(false);
+      }
     } catch (err) {
       setBlockedError(err instanceof ApiError ? err.message : 'Unable to load administration panel.');
     } finally {
@@ -63,12 +156,82 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
   };
 
   useEffect(() => {
-    void loadOverview();
+    void loadOverview(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  const previewSubject = useMemo(
+    () => applyPreviewTokens(emailSubject).replace(/[\r\n]+/g, ' '),
+    [emailSubject]
+  );
+  const previewBody = useMemo(() => applyPreviewTokens(emailBody), [emailBody]);
 
   const showNotice = (msg: string) => {
     setNotice(msg);
     setError(null);
+  };
+
+  const insertPlaceholder = (token: string) => {
+    if (lastFocusedField === 'subject') {
+      const el = subjectInputRef.current;
+      const start = el?.selectionStart ?? emailSubject.length;
+      const end = el?.selectionEnd ?? emailSubject.length;
+      const next = `${emailSubject.slice(0, start)}${token}${emailSubject.slice(end)}`;
+      setEmailSubject(next);
+      setEmailDirty(true);
+      requestAnimationFrame(() => {
+        if (el) {
+          el.focus();
+          const pos = start + token.length;
+          el.setSelectionRange(pos, pos);
+        }
+      });
+      return;
+    }
+
+    const el = bodyTextareaRef.current;
+    const start = el?.selectionStart ?? emailBody.length;
+    const end = el?.selectionEnd ?? emailBody.length;
+    const next = `${emailBody.slice(0, start)}${token}${emailBody.slice(end)}`;
+    setEmailBody(next);
+    setEmailDirty(true);
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        const pos = start + token.length;
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const handleSaveEmailTemplate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ template: RecommendationEmailTemplate; message: string }>(
+        '/api/admin/email-templates/recommendation',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            subject: emailSubject.trim(),
+            body: emailBody.trim(),
+          }),
+        }
+      );
+      setEmailSubject(res.template.subject);
+      setEmailBody(res.template.body);
+      setEmailDirty(false);
+      setOverview((prev) =>
+        prev ? { ...prev, recommendationEmailTemplate: res.template } : prev
+      );
+      showNotice(res.message || 'Recommendation email template saved.');
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to save email template.');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const openCreateUserModal = () => {
@@ -250,25 +413,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
     }
   };
 
-  const handleConfirmDelete = async () => {
-    if (!deleteTarget) return;
+  const handleConfirmAction = async () => {
+    if (!confirmTarget) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      if (deleteTarget.kind === 'platform') {
-        await apiRequest(`/api/admin/platforms/${deleteTarget.item.id}`, { method: 'DELETE' });
-        showNotice(`Deleted platform "${deleteTarget.item.name}".`);
+      if (confirmTarget.kind === 'platform') {
+        await apiRequest(`/api/admin/platforms/${confirmTarget.item.id}`, { method: 'DELETE' });
+        showNotice(`Deleted platform "${confirmTarget.item.name}".`);
+        await loadOverview();
+        await onDataChanged();
+      } else if (confirmTarget.kind === 'user') {
+        await apiRequest(`/api/admin/users/${confirmTarget.item.id}`, { method: 'DELETE' });
+        showNotice(`Deleted user "${confirmTarget.item.name}".`);
+        await loadOverview();
+        await onDataChanged();
       } else {
-        await apiRequest(`/api/admin/users/${deleteTarget.item.id}`, { method: 'DELETE' });
-        showNotice(`Deleted user "${deleteTarget.item.name}".`);
+        const res = await apiRequest<{ template: RecommendationEmailTemplate; message: string }>(
+          '/api/admin/email-templates/recommendation/reset',
+          { method: 'POST' }
+        );
+        setEmailSubject(res.template.subject);
+        setEmailBody(res.template.body);
+        setEmailDirty(false);
+        setOverview((prev) =>
+          prev ? { ...prev, recommendationEmailTemplate: res.template } : prev
+        );
+        showNotice(res.message || 'Recommendation email template reset to default.');
       }
-      setDeleteTarget(null);
-      await loadOverview();
-      await onDataChanged();
+      setConfirmTarget(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Delete failed.');
-      setDeleteTarget(null);
+      setError(err instanceof ApiError ? err.message : 'Action failed.');
+      setConfirmTarget(null);
     } finally {
       setBusy(false);
     }
@@ -294,51 +471,70 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
 
   const pendingVerificationCount = overview.users.filter((u) => !u.emailVerified).length;
 
+  const tabs: Array<{
+    id: AdminTab;
+    label: string;
+    icon: React.FC<{ className?: string }>;
+    badge?: string;
+  }> = [
+    { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+    {
+      id: 'users',
+      label: 'Users',
+      icon: Users,
+      badge: pendingVerificationCount > 0 ? `${pendingVerificationCount} pending` : String(overview.userCount),
+    },
+    { id: 'platforms', label: 'Platforms', icon: Tv, badge: String(overview.platformCount) },
+    { id: 'emails', label: 'Email Templates', icon: Mail },
+  ];
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6">
       <div>
         <h2 className="font-display text-2xl sm:text-3xl tracking-wide text-[#f4efe6]">Administration</h2>
         <p className="text-sm text-[#b8ae9e]">
-          Manage streaming and physical platforms, member accounts, email verification, and VPN protection settings.
+          Manage members, streaming and physical platforms, notification emails, and access settings.
         </p>
       </div>
 
-      {/* Concise summary strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
-          <div className="text-xs text-[#a59b8b]">Build Version</div>
-          <div className="mt-1 font-mono text-xl font-semibold text-[#f4efe6] tabular-nums">
-            v{overview.version}
-          </div>
-        </div>
-        <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
-          <div className="text-xs text-[#a59b8b]">Members</div>
-          <div className="mt-1 flex items-baseline gap-2">
-            <span className="font-mono text-xl font-semibold text-[#f4efe6] tabular-nums">
-              {overview.userCount}
-            </span>
-            {pendingVerificationCount > 0 && (
-              <span className="text-xs text-[#f0c078]">
-                · {pendingVerificationCount} pending
-              </span>
-            )}
-          </div>
-        </div>
-        <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
-          <div className="text-xs text-[#a59b8b]">Email Verification</div>
-          <div className="mt-1 text-sm font-semibold text-[#f4efe6]">
-            {overview.emailVerificationRequired ? 'Required' : 'Optional'}
-            <span className="font-normal text-[#8f8576]">
-              {' '}· {overview.smtpConfigured ? 'SMTP ready' : 'No SMTP'}
-            </span>
-          </div>
-        </div>
-        <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
-          <div className="text-xs text-[#a59b8b]">Admin VPN Guard</div>
-          <div className="mt-1 text-sm font-semibold text-[#f0c078]">
-            {overview.adminVpnEnforced ? 'Enforced' : 'Optional (.env)'}
-          </div>
-        </div>
+      {/* Tab Navigation */}
+      <div
+        role="tablist"
+        aria-label="Administration sections"
+        className="flex items-center gap-1 overflow-x-auto border-b border-[#f4efe6]/12 pb-px"
+      >
+        {tabs.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`admin-tab-${tab.id}`}
+              aria-selected={active}
+              aria-controls={`admin-panel-${tab.id}`}
+              onClick={() => selectTab(tab.id)}
+              className={`relative inline-flex items-center gap-2 px-4 py-3 text-sm font-medium whitespace-nowrap transition-colors border-b-2 -mb-px ${
+                active
+                  ? 'border-[#d4943a] text-[#f4efe6]'
+                  : 'border-transparent text-[#a59b8b] hover:text-[#f4efe6] hover:border-[#f4efe6]/20'
+              }`}
+            >
+              <Icon className={`w-4 h-4 ${active ? 'text-[#d4943a]' : ''}`} />
+              <span>{tab.label}</span>
+              {tab.badge && (
+                <span
+                  className={`text-[11px] font-mono tabular-nums ${
+                    active ? 'text-[#f0c078]' : 'text-[#8f8576]'
+                  }`}
+                >
+                  {tab.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </div>
 
       {error && (
@@ -361,242 +557,536 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
         </div>
       )}
 
-      {/* Platforms manager */}
-      <section className="space-y-4">
-        <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Platforms &amp; Physical Formats</h3>
-
-        <form
-          onSubmit={handleSavePlatform}
-          className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+      {/* OVERVIEW TAB */}
+      {activeTab === 'overview' && (
+        <section
+          role="tabpanel"
+          id="admin-panel-overview"
+          aria-labelledby="admin-tab-overview"
+          className="space-y-6"
         >
-          <div className="md:col-span-4">
-            <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Platform Name *</label>
-            <input
-              type="text"
-              required
-              value={platName}
-              onChange={(e) => setPlatName(e.target.value)}
-              placeholder="e.g. Criterion Channel"
-              className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
-            />
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
+              <div className="text-xs text-[#a59b8b]">Build Version</div>
+              <div className="mt-1 font-mono text-xl font-semibold text-[#f4efe6] tabular-nums">
+                v{overview.version}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
+              <div className="text-xs text-[#a59b8b]">Members</div>
+              <div className="mt-1 flex items-baseline gap-2">
+                <span className="font-mono text-xl font-semibold text-[#f4efe6] tabular-nums">
+                  {overview.userCount}
+                </span>
+                {pendingVerificationCount > 0 && (
+                  <span className="text-xs text-[#f0c078]">
+                    · {pendingVerificationCount} pending
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
+              <div className="text-xs text-[#a59b8b]">Email Delivery</div>
+              <div className="mt-1 text-sm font-semibold text-[#f4efe6]">
+                {overview.smtpConfigured ? 'SMTP ready' : 'Not configured'}
+                <span className="font-normal text-[#8f8576]">
+                  {' '}· {overview.emailVerificationRequired ? 'Verification required' : 'Optional'}
+                </span>
+              </div>
+            </div>
+            <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/10 p-4">
+              <div className="text-xs text-[#a59b8b]">Admin VPN Guard</div>
+              <div className="mt-1 text-sm font-semibold text-[#f0c078]">
+                {overview.adminVpnEnforced ? 'Enforced' : 'Optional (.env)'}
+              </div>
+            </div>
           </div>
-          <div className="md:col-span-2">
-            <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Type</label>
-            <select
-              value={platType}
-              onChange={(e) => setPlatType(e.target.value as 'streaming' | 'physical' | 'digital')}
-              className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6]"
-            >
-              <option value="streaming">Streaming</option>
-              <option value="physical">Physical</option>
-              <option value="digital">Digital</option>
-            </select>
-          </div>
-          <div className="md:col-span-4">
-            <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Base URL (optional)</label>
-            <input
-              type="url"
-              value={platUrl}
-              onChange={(e) => setPlatUrl(e.target.value)}
-              placeholder="https://..."
-              className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
-            />
-          </div>
-          <div className="md:col-span-2 flex gap-2">
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <button
-              type="submit"
-              disabled={busy}
-              className="flex-1 min-h-[42px] px-3 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              type="button"
+              onClick={() => selectTab('users')}
+              className="text-left rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 hover:border-[#d4943a]/50 transition-colors space-y-2"
             >
-              <Plus className="w-4 h-4" />
-              {editingPlat ? 'Update' : 'Add'}
+              <div className="flex items-center gap-2 text-[#f0c078]">
+                <Users className="w-4 h-4" />
+                <span className="text-sm font-semibold text-[#f4efe6]">Users &amp; Roles</span>
+              </div>
+              <p className="text-xs text-[#a59b8b] leading-relaxed">
+                Create member accounts, assign admin permissions, reset passwords, and confirm email verification.
+              </p>
             </button>
-            {editingPlat && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditingPlat(null);
-                  setPlatName('');
-                  setPlatType('streaming');
-                  setPlatUrl('');
-                }}
-                className="min-h-[42px] px-3 rounded-lg bg-[#2a231d] text-xs text-[#d8cfc0]"
-              >
-                Cancel
-              </button>
-            )}
-          </div>
-        </form>
 
-        <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
-          <table className="w-full text-sm text-left">
-            <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
-              <tr>
-                <th className="py-3 px-4 font-medium">Name</th>
-                <th className="py-3 px-4 font-medium">Type</th>
-                <th className="py-3 px-4 font-medium">Base URL</th>
-                <th className="py-3 px-4 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#f4efe6]/8">
-              {overview.platforms.map((p) => (
-                <tr key={p.id} className="hover:bg-[#221c18]">
-                  <td className="py-2.5 px-4 font-medium text-[#f4efe6]">{p.name}</td>
-                  <td className="py-2.5 px-4 text-[#b8ae9e] capitalize">{p.type}</td>
-                  <td className="py-2.5 px-4 text-xs font-mono text-[#8f8576] truncate max-w-[240px]">
-                    {p.baseUrl || '—'}
-                  </td>
-                  <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingPlat(p);
-                        setPlatName(p.name);
-                        setPlatType(p.type);
-                        setPlatUrl(p.baseUrl);
-                      }}
-                      aria-label={`Edit ${p.name}`}
-                      className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] rounded-lg text-[#b8ae9e] hover:text-[#f4efe6] hover:bg-[#2e2620]"
-                    >
-                      <Pencil className="w-4 h-4" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDeleteTarget({ kind: 'platform', item: p })}
-                      aria-label={`Delete ${p.name}`}
-                      className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] rounded-lg text-[#b8ae9e] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </td>
+            <button
+              type="button"
+              onClick={() => selectTab('platforms')}
+              className="text-left rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 hover:border-[#d4943a]/50 transition-colors space-y-2"
+            >
+              <div className="flex items-center gap-2 text-[#f0c078]">
+                <Tv className="w-4 h-4" />
+                <span className="text-sm font-semibold text-[#f4efe6]">Platforms &amp; Formats</span>
+              </div>
+              <p className="text-xs text-[#a59b8b] leading-relaxed">
+                Maintain the streaming services, digital stores, and physical disc formats available across shelves.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab('emails')}
+              className="text-left rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 hover:border-[#d4943a]/50 transition-colors space-y-2"
+            >
+              <div className="flex items-center gap-2 text-[#f0c078]">
+                <Mail className="w-4 h-4" />
+                <span className="text-sm font-semibold text-[#f4efe6]">Email Templates</span>
+              </div>
+              <p className="text-xs text-[#a59b8b] leading-relaxed">
+                Customize the subject and message sent when one member suggests a movie to another.
+              </p>
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 space-y-3">
+            <div className="flex items-center gap-2 text-[#f4efe6] font-medium text-sm">
+              <Shield className="w-4 h-4 text-[#d4943a]" />
+              Network &amp; Environment
+            </div>
+            <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div className="rounded-lg bg-[#14110f] border border-[#f4efe6]/8 px-3.5 py-2.5">
+                <dt className="text-[#8f8576]">Your Client IP</dt>
+                <dd className="mt-0.5 font-mono text-[#f4efe6]">{overview.clientIp || 'Unknown'}</dd>
+              </div>
+              <div className="rounded-lg bg-[#14110f] border border-[#f4efe6]/8 px-3.5 py-2.5">
+                <dt className="text-[#8f8576]">Storage Driver</dt>
+                <dd className="mt-0.5 font-mono text-[#f4efe6] uppercase">{overview.storageDriver}</dd>
+              </div>
+              <div className="sm:col-span-2 rounded-lg bg-[#14110f] border border-[#f4efe6]/8 px-3.5 py-2.5">
+                <dt className="text-[#8f8576]">Allowed Admin CIDRs</dt>
+                <dd className="mt-0.5 font-mono text-[#d8cfc0] break-all">
+                  {overview.allowedCidrs.join(', ')}
+                </dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+      )}
+
+      {/* USERS TAB */}
+      {activeTab === 'users' && (
+        <section
+          role="tabpanel"
+          id="admin-panel-users"
+          aria-labelledby="admin-tab-users"
+          className="space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Users &amp; Roles</h3>
+              <p className="text-xs text-[#a59b8b]">
+                Create member accounts, update details or reset passwords, and manage email verification status.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openCreateUserModal}
+              className="min-h-[42px] px-4 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <UserPlus className="w-4 h-4" />
+              New User
+            </button>
+          </div>
+
+          <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
+            <table className="w-full text-sm text-left">
+              <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
+                <tr>
+                  <th className="py-3 px-4 font-medium">Name</th>
+                  <th className="py-3 px-4 font-medium">Email</th>
+                  <th className="py-3 px-4 font-medium">Role</th>
+                  <th className="py-3 px-4 font-medium">Email Status</th>
+                  <th className="py-3 px-4 font-medium text-right">Actions</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      {/* Users manager */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Users &amp; Roles</h3>
-            <p className="text-xs text-[#a59b8b]">
-              Create member accounts, update details or reset passwords, and manage email verification status.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={openCreateUserModal}
-            className="min-h-[42px] px-4 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <UserPlus className="w-4 h-4" />
-            New User
-          </button>
-        </div>
-
-        <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
-          <table className="w-full text-sm text-left">
-            <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
-              <tr>
-                <th className="py-3 px-4 font-medium">Name</th>
-                <th className="py-3 px-4 font-medium">Email</th>
-                <th className="py-3 px-4 font-medium">Role</th>
-                <th className="py-3 px-4 font-medium">Email Status</th>
-                <th className="py-3 px-4 font-medium text-right">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#f4efe6]/8">
-              {overview.users.map((u) => {
-                const isSelf = u.id === currentUser.id;
-                return (
-                  <tr key={u.id} className="hover:bg-[#221c18]">
-                    <td className="py-2.5 px-4 font-medium text-[#f4efe6] whitespace-nowrap">
-                      {u.name}
-                      {isSelf && (
-                        <span className="ml-2 text-xs font-normal text-[#8f8576]">(You)</span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-[#b8ae9e]">{u.email}</td>
-                    <td className="py-2.5 px-4 text-xs capitalize text-[#f0c078] whitespace-nowrap">
-                      {u.role}
-                    </td>
-                    <td className="py-2.5 px-4 text-xs whitespace-nowrap">
-                      {u.emailVerified ? (
-                        <span className="inline-flex items-center gap-1.5 text-[#9dd0a7]">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          Verified
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1.5 text-[#f0c078]">
-                          <Clock className="w-3.5 h-3.5 shrink-0" />
-                          Pending
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
-                      {!u.emailVerified && (
-                        <>
+              </thead>
+              <tbody className="divide-y divide-[#f4efe6]/8">
+                {overview.users.map((u) => {
+                  const isSelf = u.id === currentUser.id;
+                  return (
+                    <tr key={u.id} className="hover:bg-[#221c18]">
+                      <td className="py-2.5 px-4 font-medium text-[#f4efe6] whitespace-nowrap">
+                        {u.name}
+                        {isSelf && (
+                          <span className="ml-2 text-xs font-normal text-[#8f8576]">(You)</span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-[#b8ae9e]">{u.email}</td>
+                      <td className="py-2.5 px-4 text-xs capitalize text-[#f0c078] whitespace-nowrap">
+                        {u.role}
+                      </td>
+                      <td className="py-2.5 px-4 text-xs whitespace-nowrap">
+                        {u.emailVerified ? (
+                          <span className="inline-flex items-center gap-1.5 text-[#9dd0a7]">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            Verified
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-[#f0c078]">
+                            <Clock className="w-3.5 h-3.5 shrink-0" />
+                            Pending
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        {!u.emailVerified && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleToggleVerified(u)}
+                              className="mr-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-[#26422c]/60 text-[#cdebd3] hover:bg-[#315538] disabled:opacity-50"
+                            >
+                              Verify
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              title={
+                                overview.smtpConfigured
+                                  ? 'Send verification email'
+                                  : 'Configure SMTP in .env to send email'
+                              }
+                              aria-label={`Send verification email to ${u.name}`}
+                              onClick={() => void handleSendVerification(u)}
+                              className="mr-1 inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#f0c078] hover:text-[#f4efe6] hover:bg-[#2e2620] disabled:opacity-50"
+                            >
+                              <Mail className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                        {!isSelf && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => void handleToggleVerified(u)}
-                            className="mr-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-[#26422c]/60 text-[#cdebd3] hover:bg-[#315538] disabled:opacity-50"
+                            onClick={() => void handleToggleRole(u)}
+                            className="mr-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-[#2a231d] text-[#f4efe6] hover:bg-[#3a2f26] disabled:opacity-50"
                           >
-                            Verify
+                            {u.role === 'admin' ? 'Make User' : 'Make Admin'}
                           </button>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            title={
-                              overview.smtpConfigured
-                                ? 'Send verification email'
-                                : 'Configure SMTP in .env to send email'
-                            }
-                            aria-label={`Send verification email to ${u.name}`}
-                            onClick={() => void handleSendVerification(u)}
-                            className="mr-1 inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#f0c078] hover:text-[#f4efe6] hover:bg-[#2e2620] disabled:opacity-50"
-                          >
-                            <Mail className="w-4 h-4" />
-                          </button>
-                        </>
-                      )}
-                      {!isSelf && (
+                        )}
                         <button
                           type="button"
-                          disabled={busy}
-                          onClick={() => void handleToggleRole(u)}
-                          className="mr-1 min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-[#2a231d] text-[#f4efe6] hover:bg-[#3a2f26] disabled:opacity-50"
+                          onClick={() => openEditUserModal(u)}
+                          aria-label={`Edit ${u.name}`}
+                          className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#b8ae9e] hover:text-[#f4efe6] hover:bg-[#2e2620]"
                         >
-                          {u.role === 'admin' ? 'Make User' : 'Make Admin'}
+                          <Pencil className="w-4 h-4" />
                         </button>
-                      )}
+                        {!isSelf && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmTarget({ kind: 'user', item: u })}
+                            aria-label={`Delete ${u.name}`}
+                            className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#b8ae9e] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* PLATFORMS TAB */}
+      {activeTab === 'platforms' && (
+        <section
+          role="tabpanel"
+          id="admin-panel-platforms"
+          aria-labelledby="admin-tab-platforms"
+          className="space-y-4"
+        >
+          <div>
+            <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Platforms &amp; Physical Formats</h3>
+            <p className="text-xs text-[#a59b8b]">
+              Add or edit streaming services, digital retailers, and physical disc formats.
+            </p>
+          </div>
+
+          <form
+            onSubmit={handleSavePlatform}
+            className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-end"
+          >
+            <div className="md:col-span-4">
+              <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Platform Name *</label>
+              <input
+                type="text"
+                required
+                value={platName}
+                onChange={(e) => setPlatName(e.target.value)}
+                placeholder="e.g. Criterion Channel"
+                className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Type</label>
+              <select
+                value={platType}
+                onChange={(e) => setPlatType(e.target.value as 'streaming' | 'physical' | 'digital')}
+                className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-2.5 text-sm text-[#f4efe6]"
+              >
+                <option value="streaming">Streaming</option>
+                <option value="physical">Physical</option>
+                <option value="digital">Digital</option>
+              </select>
+            </div>
+            <div className="md:col-span-4">
+              <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Base URL (optional)</label>
+              <input
+                type="url"
+                value={platUrl}
+                onChange={(e) => setPlatUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
+              />
+            </div>
+            <div className="md:col-span-2 flex gap-2">
+              <button
+                type="submit"
+                disabled={busy}
+                className="flex-1 min-h-[42px] px-3 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-1.5 whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" />
+                {editingPlat ? 'Update' : 'Add'}
+              </button>
+              {editingPlat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPlat(null);
+                    setPlatName('');
+                    setPlatType('streaming');
+                    setPlatUrl('');
+                  }}
+                  className="min-h-[42px] px-3 rounded-lg bg-[#2a231d] text-xs text-[#d8cfc0]"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+          </form>
+
+          <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
+            <table className="w-full text-sm text-left">
+              <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
+                <tr>
+                  <th className="py-3 px-4 font-medium">Name</th>
+                  <th className="py-3 px-4 font-medium">Type</th>
+                  <th className="py-3 px-4 font-medium">Base URL</th>
+                  <th className="py-3 px-4 font-medium text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#f4efe6]/8">
+                {overview.platforms.map((p) => (
+                  <tr key={p.id} className="hover:bg-[#221c18]">
+                    <td className="py-2.5 px-4 font-medium text-[#f4efe6]">{p.name}</td>
+                    <td className="py-2.5 px-4 text-[#b8ae9e] capitalize">{p.type}</td>
+                    <td className="py-2.5 px-4 text-xs font-mono text-[#8f8576] truncate max-w-[240px]">
+                      {p.baseUrl || '—'}
+                    </td>
+                    <td className="py-2.5 px-4 text-right whitespace-nowrap">
                       <button
                         type="button"
-                        onClick={() => openEditUserModal(u)}
-                        aria-label={`Edit ${u.name}`}
-                        className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#b8ae9e] hover:text-[#f4efe6] hover:bg-[#2e2620]"
+                        onClick={() => {
+                          setEditingPlat(p);
+                          setPlatName(p.name);
+                          setPlatType(p.type);
+                          setPlatUrl(p.baseUrl);
+                        }}
+                        aria-label={`Edit ${p.name}`}
+                        className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] rounded-lg text-[#b8ae9e] hover:text-[#f4efe6] hover:bg-[#2e2620]"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
-                      {!isSelf && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteTarget({ kind: 'user', item: u })}
-                          aria-label={`Delete ${u.name}`}
-                          className="inline-flex items-center justify-center min-w-[36px] min-h-[36px] rounded-lg text-[#b8ae9e] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setConfirmTarget({ kind: 'platform', item: p })}
+                        aria-label={`Delete ${p.name}`}
+                        className="inline-flex items-center justify-center min-w-[38px] min-h-[38px] rounded-lg text-[#b8ae9e] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </td>
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      </section>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* EMAIL TEMPLATES TAB */}
+      {activeTab === 'emails' && (
+        <section
+          role="tabpanel"
+          id="admin-panel-emails"
+          aria-labelledby="admin-tab-emails"
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Movie Suggestion Email</h3>
+              <p className="text-xs text-[#a59b8b]">
+                Customize the email delivered when a member suggests a movie to someone else.
+              </p>
+            </div>
+            <div className="text-xs text-[#b8ae9e]">
+              SMTP:{' '}
+              <span className={overview.smtpConfigured ? 'text-[#9dd0a7] font-medium' : 'text-[#f0c078] font-medium'}>
+                {overview.smtpConfigured ? 'Configured' : 'Not configured (.env)'}
+              </span>
+            </div>
+          </div>
+
+          {!overview.smtpConfigured && (
+            <div className="rounded-lg border border-[#d4943a]/30 bg-[#d4943a]/10 px-4 py-3 text-xs text-[#f0c888]">
+              You can edit and save the template now. To send emails automatically, configure <span className="font-mono">SMTP_HOST</span> and related mail settings in <span className="font-mono">.env</span>.
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <form
+              onSubmit={handleSaveEmailTemplate}
+              className="lg:col-span-7 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 space-y-4"
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label htmlFor="email-tpl-subject" className="text-xs font-medium text-[#d8cfc0]">
+                    Subject Line *
+                  </label>
+                  <span className="text-[11px] font-mono text-[#8f8576] tabular-nums">
+                    {emailSubject.length}/200
+                  </span>
+                </div>
+                <input
+                  ref={subjectInputRef}
+                  id="email-tpl-subject"
+                  type="text"
+                  required
+                  maxLength={200}
+                  value={emailSubject}
+                  onFocus={() => setLastFocusedField('subject')}
+                  onChange={(e) => {
+                    setEmailSubject(e.target.value);
+                    setEmailDirty(true);
+                  }}
+                  className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label htmlFor="email-tpl-body" className="text-xs font-medium text-[#d8cfc0]">
+                    Message Body *
+                  </label>
+                  <span className="text-[11px] font-mono text-[#8f8576] tabular-nums">
+                    {emailBody.length}/4000
+                  </span>
+                </div>
+                <textarea
+                  ref={bodyTextareaRef}
+                  id="email-tpl-body"
+                  required
+                  maxLength={4000}
+                  rows={11}
+                  value={emailBody}
+                  onFocus={() => setLastFocusedField('body')}
+                  onChange={(e) => {
+                    setEmailBody(e.target.value);
+                    setEmailDirty(true);
+                  }}
+                  className="w-full rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 py-2.5 font-mono text-xs leading-relaxed text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                />
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs text-[#a59b8b]">
+                  Insert placeholder into <span className="text-[#f4efe6] font-medium">{lastFocusedField}</span>:
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {EMAIL_PLACEHOLDERS.map((p) => (
+                    <button
+                      key={p.token}
+                      type="button"
+                      title={p.label}
+                      onClick={() => insertPlaceholder(p.token)}
+                      className="px-2 py-1 rounded-md bg-[#14110f] border border-[#f4efe6]/12 text-[11px] font-mono text-[#f0c078] hover:border-[#d4943a]/60 hover:text-[#f4efe6] transition-colors"
+                    >
+                      {p.token}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#f4efe6]/10">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setConfirmTarget({ kind: 'reset-email-template' })}
+                  className="min-h-[42px] px-4 rounded-lg bg-[#2a231d] text-xs font-medium text-[#d8cfc0] hover:bg-[#3a2f26] inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset to Default
+                </button>
+                <div className="flex items-center gap-3">
+                  {emailDirty && (
+                    <span className="text-xs text-[#f0c078]">Unsaved changes</span>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={busy}
+                    className="min-h-[42px] px-5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <Save className="w-4 h-4" />
+                    {busy ? 'Saving…' : 'Save Template'}
+                  </button>
+                </div>
+              </div>
+            </form>
+
+            {/* Live Preview */}
+            <div className="lg:col-span-5 space-y-3">
+              <div className="text-xs font-medium text-[#d8cfc0]">Live Preview (sample movie)</div>
+              <div className="rounded-xl bg-[#f6f3ee] border border-[#f4efe6]/15 p-5 text-[#1f1a16] shadow-lg space-y-4">
+                <div className="border-b border-[#e5dccf] pb-3">
+                  <div className="text-[11px] uppercase tracking-wider text-[#7a6d5d] font-semibold">Subject</div>
+                  <div className="mt-1 text-sm font-semibold text-[#1f1a16]">
+                    {previewSubject || '(Empty subject)'}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-white border border-[#e5dccf] p-4 space-y-3">
+                  <div className="text-[11px] font-bold tracking-[0.12em] uppercase text-[#a06b20]">
+                    Director
+                  </div>
+                  <div className="text-xs leading-relaxed whitespace-pre-line break-words text-[#2d2620]">
+                    {previewBody || '(Empty message body)'}
+                  </div>
+                  <div className="pt-2">
+                    <span className="inline-block rounded-md bg-[#d4943a] px-3.5 py-2 text-xs font-semibold text-[#14110f]">
+                      Open in Director
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] text-[#8f8576] leading-relaxed">
+                Emails are sent with both plain text and formatted HTML. Links point directly to the movie if the recipient can see it on their shelves, or to their Picks tab otherwise.
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Create / Edit User modal */}
       {userModalOpen && (
@@ -762,16 +1252,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
       )}
 
       <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        title={deleteTarget?.kind === 'platform' ? 'Delete Platform' : 'Delete User Account'}
-        description={
-          deleteTarget?.kind === 'platform'
-            ? `Delete "${deleteTarget.item.name}" from the platform list? Movies assigned to it will stay in the library as Unassigned.`
-            : `Permanently delete user "${deleteTarget?.item.name}" (${deleteTarget?.item.email}) and their owned lists?`
+        open={Boolean(confirmTarget)}
+        title={
+          confirmTarget?.kind === 'platform'
+            ? 'Delete Platform'
+            : confirmTarget?.kind === 'user'
+              ? 'Delete User Account'
+              : 'Reset Email Template'
         }
+        description={
+          confirmTarget?.kind === 'platform'
+            ? `Delete "${confirmTarget.item.name}" from the platform list? Movies assigned to it will stay in the library as Unassigned.`
+            : confirmTarget?.kind === 'user'
+              ? `Permanently delete user "${confirmTarget.item.name}" (${confirmTarget.item.email}) and their owned lists?`
+              : 'Replace your current subject line and email body with the default Director suggestion template?'
+        }
+        confirmLabel={confirmTarget?.kind === 'reset-email-template' ? 'Reset Template' : 'Delete'}
         busy={busy}
-        onConfirm={() => void handleConfirmDelete()}
-        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => void handleConfirmAction()}
+        onCancel={() => setConfirmTarget(null)}
       />
     </div>
   );
