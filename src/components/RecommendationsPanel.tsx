@@ -30,7 +30,11 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   const targetLists = myLists.length > 0 ? myLists : lists;
 
   const [targetListByRec, setTargetListByRec] = useState<Record<number, number>>({});
-  const [toUserId, setToUserId] = useState<string>(otherUsers[0] ? String(otherUsers[0].id) : '');
+  const [toUserIds, setToUserIds] = useState<number[]>(otherUsers[0] ? [otherUsers[0].id] : []);
+
+  const toggleRecipient = (id: number) => {
+    setToUserIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
 
   // Optional existing library movie picker
   const [libraryQuery, setLibraryQuery] = useState('');
@@ -120,29 +124,33 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
 
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!toUserId || !title.trim()) return;
+    if (toUserIds.length === 0 || !title.trim()) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ emailSent?: boolean; emailStatus?: 'sent' | 'unavailable' | 'failed' }>(
-        '/api/recommendations',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            toUserId: Number(toUserId),
-            movieId: selectedLibraryMovie?.id ?? undefined,
-            title: title.trim(),
-            year: year ? Number(year) : null,
-            platformId: platformId ? Number(platformId) : null,
-            platformUrl: platformUrl.trim(),
-            posterUrl: posterUrl.trim(),
-            imdbId: imdbId.trim(),
-            imdbUrl: imdbUrl.trim(),
-            message: message.trim(),
-          }),
-        }
-      );
+      const res = await apiRequest<{
+        count?: number;
+        emailSentCount?: number;
+        emailFailedCount?: number;
+        emailStatus?: 'sent' | 'unavailable' | 'failed';
+      }>('/api/recommendations', {
+        method: 'POST',
+        body: JSON.stringify({
+          toUserIds,
+          movieId: selectedLibraryMovie?.id ?? undefined,
+          title: title.trim(),
+          year: year ? Number(year) : null,
+          platformId: platformId ? Number(platformId) : null,
+          platformUrl: platformUrl.trim(),
+          posterUrl: posterUrl.trim(),
+          imdbId: imdbId.trim(),
+          imdbUrl: imdbUrl.trim(),
+          message: message.trim(),
+        }),
+      });
+      const total = res.count ?? toUserIds.length;
+      const emailed = res.emailSentCount ?? (res.emailStatus === 'sent' ? total : 0);
       setSelectedLibraryMovie(null);
       setLibraryQuery('');
       setTitle('');
@@ -153,12 +161,18 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
       setImdbId('');
       setImdbUrl('');
       setMessage('');
-      if (res.emailStatus === 'sent') {
-        setNotice('Suggestion sent and notification email delivered.');
-      } else if (res.emailStatus === 'failed') {
-        setNotice('Suggestion saved, though the notification email could not be sent.');
+      if (total === 1) {
+        if (emailed === 1) {
+          setNotice('Suggestion sent and notification email delivered.');
+        } else if (res.emailStatus === 'failed') {
+          setNotice('Suggestion saved, though the notification email could not be sent.');
+        } else {
+          setNotice('Suggestion sent.');
+        }
+      } else if (emailed > 0) {
+        setNotice(`Sent suggestion to ${total} users (${emailed} emailed).`);
       } else {
-        setNotice('Suggestion sent.');
+        setNotice(`Sent suggestion to ${total} users.`);
       }
       await onRefresh();
     } catch (err) {
@@ -366,18 +380,49 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
           ) : (
             <>
               <div>
-                <label className="block text-xs font-medium text-[#d8cfc0] mb-1">Send to</label>
-                <select
-                  value={toUserId}
-                  onChange={(e) => setToUserId(e.target.value)}
-                  className="w-full min-h-[42px] rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
-                >
-                  {otherUsers.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.email})
-                    </option>
-                  ))}
-                </select>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-[#d8cfc0]">
+                    Send to {toUserIds.length > 0 ? `(${toUserIds.length} selected)` : '*'}
+                  </label>
+                  {otherUsers.length > 1 && (
+                    <div className="flex items-center gap-2 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setToUserIds(otherUsers.map((u) => u.id))}
+                        className="text-[#f0c078] hover:underline"
+                      >
+                        Select all
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setToUserIds([])}
+                        className="text-[#a59b8b] hover:text-[#f4efe6]"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <div className="max-h-40 overflow-y-auto rounded-lg bg-[#14110f] border border-[#f4efe6]/14 divide-y divide-[#f4efe6]/6">
+                  {otherUsers.map((u) => {
+                    const checked = toUserIds.includes(u.id);
+                    return (
+                      <label
+                        key={u.id}
+                        className="flex items-center gap-2.5 px-3 py-2 text-xs text-[#f4efe6] hover:bg-[#1f1a16] cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRecipient(u.id)}
+                          className="w-4 h-4 accent-[#d4943a] shrink-0"
+                        />
+                        <span className="font-medium truncate">{u.name}</span>
+                        <span className="text-[#8f8576] truncate">{u.email}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Pick from existing database */}
@@ -548,11 +593,13 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
               </div>
               <button
                 type="submit"
-                disabled={busy}
-                className="w-full min-h-[44px] rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-2"
+                disabled={busy || toUserIds.length === 0}
+                className="w-full min-h-[44px] rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-2 disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                Send Recommendation
+                {toUserIds.length > 1
+                  ? `Send to ${toUserIds.length} Users`
+                  : 'Send Recommendation'}
               </button>
             </>
           )}

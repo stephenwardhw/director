@@ -119,44 +119,41 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
           </button>
         )}
 
-        {/* Top-right watched indicator (interactive only for creator or admin) */}
-        {canEdit ? (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              if (selectMode && onToggleSelect) {
-                onToggleSelect(movie);
-                return;
-              }
-              onToggleWatched(movie);
-            }}
-            aria-label={movie.watched ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`}
-            title={movie.watched ? 'Watched — click to mark unwatched' : 'Mark as watched'}
-            className={`absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px] ${
-              selectMode ? 'opacity-40 pointer-events-none' : ''
+        {/* Top-right watched indicator (personal on private shelves, synced across members on shared shelves) */}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (selectMode && onToggleSelect) {
+              onToggleSelect(movie);
+              return;
+            }
+            onToggleWatched(movie);
+          }}
+          aria-label={movie.watched ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`}
+          title={
+            movie.watched
+              ? isSharedShelf
+                ? 'Watched (shared shelf) — click to mark unwatched for everyone on this shelf'
+                : 'Watched — click to mark unwatched'
+              : isSharedShelf
+                ? 'Mark as watched for everyone on this shared shelf'
+                : 'Mark as watched'
+          }
+          className={`absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px] ${
+            selectMode ? 'opacity-40 pointer-events-none' : ''
+          }`}
+        >
+          <span
+            className={`w-6 h-6 rounded border flex items-center justify-center transition-colors shadow-md ${
+              movie.watched
+                ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                : 'bg-black/65 border-[#f4efe6]/55 text-transparent hover:border-[#d4943a]'
             }`}
           >
-            <span
-              className={`w-6 h-6 rounded border flex items-center justify-center transition-colors shadow-md ${
-                movie.watched
-                  ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
-                  : 'bg-black/65 border-[#f4efe6]/55 text-transparent hover:border-[#d4943a]'
-              }`}
-            >
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-            </span>
-          </button>
-        ) : movie.watched ? (
-          <div
-            title="Watched"
-            className="pointer-events-none absolute top-0 right-0 p-2"
-          >
-            <span className="w-6 h-6 rounded border bg-[#d4943a]/90 border-[#f0c078] text-[#14110f] flex items-center justify-center shadow-md">
-              <Check className="w-3.5 h-3.5 stroke-[3]" />
-            </span>
-          </div>
-        ) : null}
+            <Check className="w-3.5 h-3.5 stroke-[3]" />
+          </span>
+        </button>
 
         {/* Bottom rating / watched text inside sleeve */}
         <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-2 text-[11px] font-medium">

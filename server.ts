@@ -54,6 +54,7 @@ import {
   getVisibleLists,
   getVisibleMovies,
   setAppSetting,
+  setMovieWatchedForUser,
   updateGroup,
   updateList,
   updateMovie,
@@ -1144,6 +1145,39 @@ app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) 
   }
 });
 
+app.put('/api/movies/:id/watched', authRequired, async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid movie ID.' });
+    return;
+  }
+  if (typeof req.body?.watched !== 'boolean') {
+    res.status(400).json({ error: 'A boolean watched value is required.' });
+    return;
+  }
+  const rawListId = parseOptionalInt(req.body?.listId);
+  const contextListId = rawListId && rawListId > 0 ? rawListId : undefined;
+  try {
+    const result = await setMovieWatchedForUser(req.user!.id, id, req.body.watched, contextListId);
+    if (!result) {
+      res.status(404).json({ error: 'Movie not found or access denied.' });
+      return;
+    }
+    logger.info('Movie watched state updated', {
+      movieId: id,
+      userId: req.user!.id,
+      watched: req.body.watched,
+      contextListId: contextListId ?? null,
+      sharedShelfSynced: result.sharedShelfSynced,
+      syncedUserCount: result.syncedUserCount,
+    });
+    res.json(result);
+  } catch (err) {
+    logger.error('Failed to update watched state', err, { movieId: id, userId: req.user?.id });
+    res.status(500).json({ error: 'Unable to update watched status.' });
+  }
+});
+
 app.delete('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
   const movieId = Number(req.params.id);
   const userId = req.user!.id;
@@ -1712,53 +1746,96 @@ async function deliverRecommendationEmail(
 
 app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest, res) => {
   try {
-    const toUserId = Number(req.body?.toUserId);
+    const rawIds: number[] = Array.isArray(req.body?.toUserIds)
+      ? req.body.toUserIds.map((v: unknown) => Number(v))
+      : req.body?.toUserId !== undefined
+        ? [Number(req.body.toUserId)]
+        : [];
+    const recipientIds = Array.from(
+      new Set(rawIds.filter((id) => Number.isInteger(id) && id > 0 && id !== req.user!.id))
+    ).slice(0, 50);
+
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
-    if (!toUserId || !title) {
-      res.status(400).json({ error: 'Recipient and movie title are required.' });
+    if (recipientIds.length === 0 || !title) {
+      res.status(400).json({ error: 'At least one recipient and a movie title are required.' });
       return;
     }
-    const targetUser = await getUserById(toUserId);
-    if (!targetUser) {
-      res.status(404).json({ error: 'Recipient account not found.' });
+
+    const targetUsers = (await Promise.all(recipientIds.map((id) => getUserById(id)))).filter(
+      (u): u is NonNullable<typeof u> => Boolean(u)
+    );
+    if (targetUsers.length === 0) {
+      res.status(404).json({ error: 'No valid recipient accounts found.' });
       return;
     }
 
     const rawMovieId = parseOptionalInt(req.body?.movieId);
-    let linkableMovieId: number | null = null;
-    if (rawMovieId && rawMovieId > 0) {
-      const senderCanSee = await getMovieByIdForUser(req.user!.id, rawMovieId);
-      if (senderCanSee) {
-        const recipientCanSee = await getMovieByIdForUser(targetUser.id, rawMovieId);
+    const senderCanSeeMovie =
+      rawMovieId && rawMovieId > 0 ? await getMovieByIdForUser(req.user!.id, rawMovieId) : null;
+    const storedMovieId = rawMovieId && rawMovieId > 0 ? rawMovieId : null;
+
+    const year = parseOptionalInt(req.body?.year);
+    const posterUrl = sanitizeUrl(req.body?.posterUrl);
+    const imdbId = typeof req.body?.imdbId === 'string' ? req.body.imdbId.trim() : '';
+    const imdbUrl = sanitizeUrl(req.body?.imdbUrl);
+    const platformId = parseOptionalInt(req.body?.platformId);
+    const platformUrl = sanitizeUrl(req.body?.platformUrl);
+    const message = typeof req.body?.message === 'string' ? req.body.message.slice(0, 500) : '';
+
+    const createdRecommendations: Awaited<ReturnType<typeof createRecommendation>>[] = [];
+    let emailSentCount = 0;
+    let emailFailedCount = 0;
+    let emailUnavailableCount = 0;
+
+    for (const targetUser of targetUsers) {
+      let linkableMovieId: number | null = null;
+      if (senderCanSeeMovie && storedMovieId) {
+        const recipientCanSee = await getMovieByIdForUser(targetUser.id, storedMovieId);
         if (recipientCanSee) {
           linkableMovieId = recipientCanSee.id;
         }
       }
+
+      const recommendation = await createRecommendation(req.user!.id, {
+        toUserId: targetUser.id,
+        movieId: storedMovieId,
+        title,
+        year,
+        posterUrl,
+        imdbId,
+        imdbUrl,
+        platformId,
+        platformUrl,
+        message,
+      });
+      createdRecommendations.push(recommendation);
+
+      const { emailStatus } = await deliverRecommendationEmail(
+        req,
+        recommendation,
+        targetUser,
+        { id: req.user!.id, name: req.user!.name },
+        linkableMovieId,
+        'sent'
+      );
+      if (emailStatus === 'sent') emailSentCount += 1;
+      else if (emailStatus === 'failed') emailFailedCount += 1;
+      else emailUnavailableCount += 1;
     }
 
-    const recommendation = await createRecommendation(req.user!.id, {
-      toUserId,
-      movieId: rawMovieId && rawMovieId > 0 ? rawMovieId : null,
-      title,
-      year: parseOptionalInt(req.body?.year),
-      posterUrl: sanitizeUrl(req.body?.posterUrl),
-      imdbId: typeof req.body?.imdbId === 'string' ? req.body.imdbId.trim() : '',
-      imdbUrl: sanitizeUrl(req.body?.imdbUrl),
-      platformId: parseOptionalInt(req.body?.platformId),
-      platformUrl: sanitizeUrl(req.body?.platformUrl),
-      message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 500) : '',
+    const emailStatus: 'sent' | 'unavailable' | 'failed' =
+      emailSentCount > 0 ? 'sent' : emailFailedCount > 0 ? 'failed' : 'unavailable';
+
+    res.status(201).json({
+      recommendation: createdRecommendations[0],
+      recommendations: createdRecommendations,
+      count: createdRecommendations.length,
+      emailSent: emailSentCount > 0,
+      emailSentCount,
+      emailFailedCount,
+      emailUnavailableCount,
+      emailStatus,
     });
-
-    const { emailSent, emailStatus } = await deliverRecommendationEmail(
-      req,
-      recommendation,
-      targetUser,
-      { id: req.user!.id, name: req.user!.name },
-      linkableMovieId,
-      'sent'
-    );
-
-    res.status(201).json({ recommendation, emailSent, emailStatus });
   } catch (err) {
     logger.error('Failed to send recommendation', err, { userId: req.user?.id });
     res.status(500).json({ error: 'Unable to send recommendation.' });

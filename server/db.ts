@@ -115,6 +115,7 @@ interface MemoryStore {
     createdAt: string;
   }>;
   movieListMemberships: Array<{ movieId: number; listId: number }>;
+  movieWatchedStates: Array<{ movieId: number; userId: number; watched: boolean; watchedAt: string | null }>;
   reviews: MovieReview[];
   recommendations: Array<{
     id: number;
@@ -147,6 +148,7 @@ const mem: MemoryStore = {
   listShares: [],
   movies: [],
   movieListMemberships: [],
+  movieWatchedStates: [],
   reviews: [],
   recommendations: [],
   settings: {},
@@ -453,6 +455,15 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
       FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE,
       FOREIGN KEY (list_id) REFERENCES movie_lists(id) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
+    `CREATE TABLE IF NOT EXISTS movie_watched_states (
+      movie_id INT NOT NULL,
+      user_id INT NOT NULL,
+      watched TINYINT(1) NOT NULL DEFAULT 1,
+      watched_at DATETIME NULL,
+      PRIMARY KEY (movie_id, user_id),
+      FOREIGN KEY (movie_id) REFERENCES movies(id) ON DELETE CASCADE,
+      FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4`,
     `CREATE TABLE IF NOT EXISTS movie_reviews (
       id INT AUTO_INCREMENT PRIMARY KEY,
       movie_id INT NOT NULL,
@@ -562,6 +573,21 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
        WHERE m.added_by <> l.owner_id`
     );
     await p.execute('INSERT IGNORE INTO app_migrations (id) VALUES (?)', [migrationId]);
+  }
+
+  const watchedMigrationId = 'movie_watched_states_backfill_v1';
+  const [watchedMigRows] = await p.execute<mysql.RowDataPacket[]>(
+    'SELECT id FROM app_migrations WHERE id = ? LIMIT 1',
+    [watchedMigrationId]
+  );
+  if (watchedMigRows.length === 0) {
+    await p.query(
+      `INSERT IGNORE INTO movie_watched_states (movie_id, user_id, watched, watched_at)
+       SELECT m.id, m.added_by, 1, COALESCE(m.watched_at, NOW())
+       FROM movies m
+       WHERE m.watched = 1`
+    );
+    await p.execute('INSERT IGNORE INTO app_migrations (id) VALUES (?)', [watchedMigrationId]);
   }
 
   const [existing] = await p.query<mysql.RowDataPacket[]>('SELECT COUNT(*) AS cnt FROM platforms');
@@ -940,6 +966,9 @@ export async function deleteUser(id: number): Promise<void> {
   mem.movies = mem.movies.filter((m) => !removedMovieIds.has(m.id));
   mem.movieListMemberships = mem.movieListMemberships.filter((mlm) => !removedMovieIds.has(mlm.movieId));
   mem.reviews = mem.reviews.filter((r) => r.userId !== id && !removedMovieIds.has(r.movieId));
+  mem.movieWatchedStates = mem.movieWatchedStates.filter(
+    (w) => w.userId !== id && !removedMovieIds.has(w.movieId)
+  );
   mem.recommendations = mem.recommendations.filter((r) => r.fromUserId !== id && r.toUserId !== id);
 }
 
@@ -1288,13 +1317,15 @@ export async function getVisibleLists(userId: number): Promise<MovieList[]> {
     }));
     const [gRows] = await pool.query<mysql.RowDataPacket[]>('SELECT id, name FROM user_groups');
     for (const g of gRows) groupNameMap.set(Number(g.id), String(g.name));
-    const [cRows] = await pool.query<mysql.RowDataPacket[]>(
+    const [cRows] = await pool.execute<mysql.RowDataPacket[]>(
       `SELECT mlm.list_id,
               COUNT(DISTINCT m.id) AS total,
-              COUNT(DISTINCT CASE WHEN m.watched = 1 THEN m.id ELSE NULL END) AS watched
+              COUNT(DISTINCT CASE WHEN mws.watched = 1 THEN m.id ELSE NULL END) AS watched
        FROM movie_list_memberships mlm
        JOIN movies m ON m.id = mlm.movie_id
-       GROUP BY mlm.list_id`
+       LEFT JOIN movie_watched_states mws ON mws.movie_id = m.id AND mws.user_id = ?
+       GROUP BY mlm.list_id`,
+      [userId]
     );
     for (const c of cRows) {
       movieCounts.set(Number(c.list_id), { total: Number(c.total || 0), watched: Number(c.watched || 0) });
@@ -1304,6 +1335,11 @@ export async function getVisibleLists(userId: number): Promise<MovieList[]> {
     rawShares = [...mem.listShares];
     for (const g of mem.groups) groupNameMap.set(g.id, g.name);
     const movieById = new Map(mem.movies.map((m) => [m.id, m]));
+    const watchedByUser = new Set(
+      mem.movieWatchedStates
+        .filter((w) => w.userId === userId && w.watched)
+        .map((w) => w.movieId)
+    );
     const countedPerList = new Map<number, Set<number>>();
     for (const mlm of mem.movieListMemberships) {
       const m = movieById.get(mlm.movieId);
@@ -1317,7 +1353,7 @@ export async function getVisibleLists(userId: number): Promise<MovieList[]> {
       seen.add(m.id);
       const cur = movieCounts.get(mlm.listId) || { total: 0, watched: 0 };
       cur.total += 1;
-      if (m.watched) cur.watched += 1;
+      if (watchedByUser.has(m.id)) cur.watched += 1;
       movieCounts.set(mlm.listId, cur);
     }
   }
@@ -1535,6 +1571,7 @@ export async function deleteList(listId: number, ownerId: number, isAdmin: boole
   }
   mem.movies = mem.movies.filter((m) => !removedMovieIds.has(m.id));
   mem.reviews = mem.reviews.filter((r) => !removedMovieIds.has(r.movieId));
+  mem.movieWatchedStates = mem.movieWatchedStates.filter((w) => !removedMovieIds.has(w.movieId));
   return true;
 }
 
@@ -1596,6 +1633,7 @@ export async function getVisibleMovies(userId: number, filterListId?: number): P
   }> = [];
   let rawReviews: MovieReview[] = [];
   const membershipsByMovie = new Map<number, number[]>();
+  const watchedStateByMovie = new Map<number, { watched: boolean; watchedAt: string | null }>();
 
   if (activeDriver === 'mysql' && pool) {
     const placeholders = allowedListIds.map(() => '?').join(',');
@@ -1626,8 +1664,8 @@ export async function getVisibleMovies(userId: number, filterListId?: number): P
       platformUrl: String(r.platform_url || ''),
       physicalLocation: String(r.physical_location || ''),
       barcode: String(r.barcode || ''),
-      watched: Number(r.watched) === 1,
-      watchedAt: r.watched_at ? new Date(r.watched_at).toISOString() : null,
+      watched: false,
+      watchedAt: null,
       createdAt: new Date(r.created_at).toISOString(),
     }));
 
@@ -1644,6 +1682,19 @@ export async function getVisibleMovies(userId: number, filterListId?: number): P
         const arr = membershipsByMovie.get(mid) || [];
         arr.push(lid);
         membershipsByMovie.set(mid, arr);
+      }
+
+      const [wRows] = await pool.execute<mysql.RowDataPacket[]>(
+        `SELECT movie_id, watched, watched_at
+         FROM movie_watched_states
+         WHERE user_id = ? AND movie_id IN (${mp})`,
+        [userId, ...mIds]
+      );
+      for (const row of wRows) {
+        watchedStateByMovie.set(Number(row.movie_id), {
+          watched: Number(row.watched) === 1,
+          watchedAt: row.watched_at ? new Date(row.watched_at).toISOString() : null,
+        });
       }
 
       const [rRows] = await pool.execute<mysql.RowDataPacket[]>(
@@ -1670,13 +1721,22 @@ export async function getVisibleMovies(userId: number, filterListId?: number): P
     }
     rawMovies = mem.movies
       .filter((m) => matchingMovieIds.has(m.id))
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((m) => ({ ...m, watched: false, watchedAt: null }));
     const mSet = new Set(rawMovies.map((m) => m.id));
     for (const mlm of mem.movieListMemberships) {
       if (!mSet.has(mlm.movieId)) continue;
       const arr = membershipsByMovie.get(mlm.movieId) || [];
       arr.push(mlm.listId);
       membershipsByMovie.set(mlm.movieId, arr);
+    }
+    for (const w of mem.movieWatchedStates) {
+      if (w.userId === userId && mSet.has(w.movieId)) {
+        watchedStateByMovie.set(w.movieId, {
+          watched: w.watched,
+          watchedAt: w.watchedAt,
+        });
+      }
     }
     rawReviews = mem.reviews
       .filter((r) => mSet.has(r.movieId))
@@ -1711,8 +1771,11 @@ export async function getVisibleMovies(userId: number, filterListId?: number): P
       (lid) => listMap.get(lid)?.name || 'Shelf'
     );
 
+    const ws = watchedStateByMovie.get(m.id);
     return {
       ...m,
+      watched: Boolean(ws?.watched),
+      watchedAt: ws?.watchedAt || null,
       listId: primaryVisibleListId,
       listName: listMap.get(primaryVisibleListId)?.name || 'Shelf',
       listIds: visibleMembershipIds,
@@ -1814,7 +1877,154 @@ export async function createMovie(userId: number, input: MovieInput): Promise<Mo
     }
   }
 
+  if (watched) {
+    await setMovieWatchedForUser(userId, movieId, true, primaryListId);
+  }
+
   return (await getMovieByIdForUser(userId, movieId))!;
+}
+
+async function getListMemberUserIds(listId: number): Promise<number[]> {
+  if (activeDriver === 'mysql' && pool) {
+    const [lRows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT owner_id, share_scope FROM movie_lists WHERE id = ? LIMIT 1',
+      [listId]
+    );
+    if (lRows.length === 0) return [];
+    const ownerId = Number(lRows[0].owner_id);
+    const shareScope = lRows[0].share_scope as ShareScope;
+    const memberIds = new Set<number>([ownerId]);
+    if (shareScope === 'all') {
+      const [uRows] = await pool.query<mysql.RowDataPacket[]>('SELECT id FROM users');
+      for (const u of uRows) memberIds.add(Number(u.id));
+    } else if (shareScope === 'custom') {
+      const [directRows] = await pool.execute<mysql.RowDataPacket[]>(
+        "SELECT target_id FROM list_shares WHERE list_id = ? AND target_type = 'user'",
+        [listId]
+      );
+      for (const r of directRows) memberIds.add(Number(r.target_id));
+      const [groupMemberRows] = await pool.execute<mysql.RowDataPacket[]>(
+        `SELECT gm.user_id
+         FROM list_shares ls
+         JOIN group_members gm ON gm.group_id = ls.target_id
+         WHERE ls.list_id = ? AND ls.target_type = 'group'`,
+        [listId]
+      );
+      for (const r of groupMemberRows) memberIds.add(Number(r.user_id));
+    }
+    return Array.from(memberIds);
+  }
+
+  const list = mem.lists.find((l) => l.id === listId);
+  if (!list) return [];
+  const memberIds = new Set<number>([list.ownerId]);
+  if (list.shareScope === 'all') {
+    for (const u of mem.users) memberIds.add(u.id);
+  } else if (list.shareScope === 'custom') {
+    for (const s of mem.listShares) {
+      if (s.listId !== listId) continue;
+      if (s.targetType === 'user') {
+        memberIds.add(s.targetId);
+      } else {
+        for (const gm of mem.groupMembers) {
+          if (gm.groupId === s.targetId) memberIds.add(gm.userId);
+        }
+      }
+    }
+  }
+  return Array.from(memberIds);
+}
+
+export async function setMovieWatchedForUser(
+  userId: number,
+  movieId: number,
+  watched: boolean,
+  contextListId?: number
+): Promise<{ movie: Movie; syncedUserCount: number; sharedShelfSynced: boolean } | null> {
+  await ensureDbReady();
+  const visibleLists = await getVisibleLists(userId);
+  const existing = await getMovieByIdForUser(userId, movieId);
+  if (!existing) return null;
+
+  const listMap = new Map(visibleLists.map((l) => [l.id, l]));
+  const movieVisibleListIds = existing.listIds.length > 0 ? existing.listIds : [existing.listId];
+
+  // Determine which shared shelves trigger propagation across all of their members
+  const sharedShelfIds: number[] = [];
+  if (contextListId && Number.isInteger(contextListId) && contextListId > 0) {
+    const ctx = listMap.get(contextListId);
+    if (ctx && movieVisibleListIds.includes(ctx.id) && ctx.shareScope !== 'private') {
+      sharedShelfIds.push(ctx.id);
+    }
+  } else {
+    for (const lid of movieVisibleListIds) {
+      const l = listMap.get(lid);
+      if (l && l.shareScope !== 'private') {
+        sharedShelfIds.push(l.id);
+      }
+    }
+  }
+
+  const targetUserIds = new Set<number>([userId]);
+  for (const sid of sharedShelfIds) {
+    const members = await getListMemberUserIds(sid);
+    for (const mid of members) targetUserIds.add(mid);
+  }
+  const sharedShelfSynced = sharedShelfIds.length > 0;
+  const targets = Array.from(targetUserIds);
+  const watchedAtDate = watched ? new Date() : null;
+  const watchedAtIso = watchedAtDate ? watchedAtDate.toISOString() : null;
+
+  if (activeDriver === 'mysql' && pool) {
+    const conn = await pool.getConnection();
+    try {
+      await conn.beginTransaction();
+      for (const uid of targets) {
+        await conn.execute(
+          `INSERT INTO movie_watched_states (movie_id, user_id, watched, watched_at)
+           VALUES (?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE
+             watched = VALUES(watched),
+             watched_at = CASE WHEN VALUES(watched) = 1 THEN COALESCE(watched_at, VALUES(watched_at)) ELSE NULL END`,
+          [movieId, uid, watched ? 1 : 0, watchedAtDate]
+        );
+      }
+      await conn.commit();
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
+    }
+  } else {
+    for (const uid of targets) {
+      const idx = mem.movieWatchedStates.findIndex(
+        (w) => w.movieId === movieId && w.userId === uid
+      );
+      if (idx >= 0) {
+        mem.movieWatchedStates[idx] = {
+          movieId,
+          userId: uid,
+          watched,
+          watchedAt: watched ? (mem.movieWatchedStates[idx].watchedAt || watchedAtIso) : null,
+        };
+      } else {
+        mem.movieWatchedStates.push({
+          movieId,
+          userId: uid,
+          watched,
+          watchedAt: watchedAtIso,
+        });
+      }
+    }
+  }
+
+  const updated = (await getMovieByIdForUser(userId, movieId))!;
+  return {
+    movie: updated,
+    syncedUserCount: targets.length,
+    sharedShelfSynced,
+  };
 }
 
 export async function updateMovie(
@@ -1958,6 +2168,10 @@ export async function updateMovie(
     }
   }
 
+  if (input.watched !== undefined) {
+    await setMovieWatchedForUser(userId, movieId, Boolean(input.watched));
+  }
+
   return getMovieByIdForUser(userId, movieId);
 }
 
@@ -1989,6 +2203,7 @@ export async function deleteMovie(userId: number, movieId: number, isAdmin: bool
   mem.movies = mem.movies.filter((m) => m.id !== movieId);
   mem.movieListMemberships = mem.movieListMemberships.filter((mlm) => mlm.movieId !== movieId);
   mem.reviews = mem.reviews.filter((r) => r.movieId !== movieId);
+  mem.movieWatchedStates = mem.movieWatchedStates.filter((w) => w.movieId !== movieId);
   return true;
 }
 

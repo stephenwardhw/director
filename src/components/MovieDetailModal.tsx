@@ -55,7 +55,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const [savingReview, setSavingReview] = useState(false);
 
   const [suggestOpen, setSuggestOpen] = useState(false);
-  const [suggestUserId, setSuggestUserId] = useState<string>('');
+  const [suggestUserIds, setSuggestUserIds] = useState<number[]>([]);
   const [suggestMsg, setSuggestMsg] = useState('');
   const [sendingSuggest, setSendingSuggest] = useState(false);
   const [myListsOpen, setMyListsOpen] = useState(false);
@@ -81,7 +81,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     const memberIds = movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId];
     const ownedSet = new Set(lists.filter((l) => l.ownerId === currentUser.id).map((l) => l.id));
     setDraftOwnedListIds(memberIds.filter((id) => ownedSet.has(id)));
-    setSuggestUserId(otherUsers[0] ? String(otherUsers[0].id) : '');
+    setSuggestUserIds(otherUsers[0] ? [otherUsers[0].id] : []);
     setAvgRating(movie.avgRating);
     setReviewCount(movie.reviewCount);
     setRating(movie.userReview?.rating || 5);
@@ -181,39 +181,55 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     }
   };
 
+  const toggleSuggestUser = (id: number) => {
+    setSuggestUserIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+    );
+  };
+
   const handleSendSuggest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!suggestUserId) return;
+    if (suggestUserIds.length === 0) return;
     setSendingSuggest(true);
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ emailSent?: boolean; emailStatus?: 'sent' | 'unavailable' | 'failed' }>(
-        '/api/recommendations',
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            toUserId: Number(suggestUserId),
-            movieId: movie.id,
-            title: movie.title,
-            year: movie.year,
-            posterUrl: movie.posterUrl,
-            imdbId: movie.imdbId,
-            imdbUrl: movie.imdbUrl,
-            platformId: movie.platformId,
-            platformUrl: movie.platformUrl,
-            message: suggestMsg.trim(),
-          }),
-        }
-      );
+      const res = await apiRequest<{
+        count?: number;
+        emailSentCount?: number;
+        emailFailedCount?: number;
+        emailStatus?: 'sent' | 'unavailable' | 'failed';
+      }>('/api/recommendations', {
+        method: 'POST',
+        body: JSON.stringify({
+          toUserIds: suggestUserIds,
+          movieId: movie.id,
+          title: movie.title,
+          year: movie.year,
+          posterUrl: movie.posterUrl,
+          imdbId: movie.imdbId,
+          imdbUrl: movie.imdbUrl,
+          platformId: movie.platformId,
+          platformUrl: movie.platformUrl,
+          message: suggestMsg.trim(),
+        }),
+      });
+      const total = res.count ?? suggestUserIds.length;
+      const emailed = res.emailSentCount ?? (res.emailStatus === 'sent' ? total : 0);
       setSuggestOpen(false);
       setSuggestMsg('');
-      if (res.emailStatus === 'sent') {
-        setNotice('Movie recommendation sent and emailed.');
-      } else if (res.emailStatus === 'failed') {
-        setNotice('Movie recommendation saved, though the email could not be sent.');
+      if (total === 1) {
+        if (emailed === 1) {
+          setNotice('Movie recommendation sent and emailed.');
+        } else if (res.emailStatus === 'failed') {
+          setNotice('Movie recommendation saved, though the email could not be sent.');
+        } else {
+          setNotice('Movie recommendation sent.');
+        }
+      } else if (emailed > 0) {
+        setNotice(`Sent suggestion to ${total} users (${emailed} emailed).`);
       } else {
-        setNotice('Movie recommendation sent.');
+        setNotice(`Sent suggestion to ${total} users.`);
       }
       onRecommendationSent();
     } catch (err) {
@@ -439,27 +455,20 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </a>
                   )}
 
-                  {canEdit ? (
-                    <button
-                      type="button"
-                      onClick={() => onToggleWatched(movie)}
-                      className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-                        movie.watched && !platformLink
-                          ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
-                          : movie.watched
-                            ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
-                            : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
-                      }`}
-                    >
-                      <Check className="w-4 h-4" />
-                      {movie.watched ? 'Watched' : 'Mark Watched'}
-                    </button>
-                  ) : movie.watched ? (
-                    <span className="min-h-[42px] px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 bg-[#2e241b]/70 text-[#f0c078] border border-[#d4943a]/30 whitespace-nowrap">
-                      <Check className="w-4 h-4" />
-                      Watched
-                    </span>
-                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => onToggleWatched(movie)}
+                    className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                      movie.watched && !platformLink
+                        ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
+                        : movie.watched
+                          ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
+                          : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
+                    }`}
+                  >
+                    <Check className="w-4 h-4" />
+                    {movie.watched ? 'Watched' : 'Mark Watched'}
+                  </button>
 
                   {imdbLink && (
                     <a
@@ -616,18 +625,49 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     onSubmit={handleSendSuggest}
                     className="mt-4 rounded-xl bg-[#14110f] border border-[#f4efe6]/12 p-3.5 space-y-3"
                   >
-                    <div className="text-xs font-medium text-[#f0c078]">Suggest this movie to another user</div>
-                    <select
-                      value={suggestUserId}
-                      onChange={(e) => setSuggestUserId(e.target.value)}
-                      className="w-full min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6]"
-                    >
-                      {otherUsers.map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name} ({u.email})
-                        </option>
-                      ))}
-                    </select>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-medium text-[#f0c078]">
+                        Suggest to {suggestUserIds.length > 0 ? `(${suggestUserIds.length} selected)` : 'users'}
+                      </div>
+                      {otherUsers.length > 1 && (
+                        <div className="flex items-center gap-2 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setSuggestUserIds(otherUsers.map((u) => u.id))}
+                            className="text-[#f0c078] hover:underline"
+                          >
+                            All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSuggestUserIds([])}
+                            className="text-[#a59b8b] hover:text-[#f4efe6]"
+                          >
+                            Clear
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="max-h-36 overflow-y-auto rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 divide-y divide-[#f4efe6]/6">
+                      {otherUsers.map((u) => {
+                        const checked = suggestUserIds.includes(u.id);
+                        return (
+                          <label
+                            key={u.id}
+                            className="flex items-center gap-2.5 px-3 py-2 text-xs text-[#f4efe6] hover:bg-[#241e19] cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSuggestUser(u.id)}
+                              className="w-4 h-4 accent-[#d4943a] shrink-0"
+                            />
+                            <span className="truncate font-medium">{u.name}</span>
+                            <span className="truncate text-[#8f8576]">{u.email}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
                     <input
                       type="text"
                       value={suggestMsg}
@@ -645,10 +685,14 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       </button>
                       <button
                         type="submit"
-                        disabled={sendingSuggest}
-                        className="px-4 py-1.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f]"
+                        disabled={sendingSuggest || suggestUserIds.length === 0}
+                        className="px-4 py-1.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50"
                       >
-                        {sendingSuggest ? 'Sending…' : 'Send Suggestion'}
+                        {sendingSuggest
+                          ? 'Sending…'
+                          : suggestUserIds.length > 1
+                            ? `Send to ${suggestUserIds.length} Users`
+                            : 'Send Suggestion'}
                       </button>
                     </div>
                   </form>

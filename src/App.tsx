@@ -221,7 +221,23 @@ export default function App() {
     }
     return 'default';
   });
-  const [viewMode, setViewMode] = useState<'shelf' | 'list'>('shelf');
+  const [viewMode, setViewMode] = useState<'shelf' | 'list'>(() => {
+    try {
+      const saved = window.localStorage.getItem('director.viewMode');
+      if (saved === 'list' || saved === 'shelf') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'shelf';
+  });
+  const handleSetViewMode = (mode: 'shelf' | 'list') => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem('director.viewMode', mode);
+    } catch {
+      // Ignore storage errors
+    }
+  };
   const [pageSize, setPageSize] = useState<PageSizeOption>(() => {
     try {
       const saved = window.localStorage.getItem('director.pageSize');
@@ -244,6 +260,7 @@ export default function App() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [editingMovie, setEditingMovie] = useState<Movie | null>(null);
   const [detailMovie, setDetailMovie] = useState<Movie | null>(null);
+  const [detailContextListId, setDetailContextListId] = useState<number | undefined>(undefined);
   const [collapsedShelfIds, setCollapsedShelfIds] = useState<Set<number>>(() => {
     try {
       const raw = window.localStorage.getItem('director.collapsedShelves');
@@ -487,8 +504,8 @@ export default function App() {
     setBulkPlatformId('');
   };
 
-  const handleToggleWatched = async (movie: Movie) => {
-    if (!user || (user.role !== 'admin' && movie.addedBy !== user.id)) return;
+  const handleToggleWatched = async (movie: Movie, contextListId?: number) => {
+    if (!user) return;
     const nextWatched = !movie.watched;
     setMovies((prev) =>
       prev.map((m) => (m.id === movie.id ? { ...m, watched: nextWatched } : m))
@@ -497,10 +514,16 @@ export default function App() {
       setDetailMovie((prev) => (prev ? { ...prev, watched: nextWatched } : null));
     }
     try {
-      const res = await apiRequest<{ movie: Movie }>(`/api/movies/${movie.id}`, {
-        method: 'PUT',
-        body: JSON.stringify({ watched: nextWatched }),
-      });
+      const res = await apiRequest<{ movie: Movie; syncedUserCount?: number; sharedShelfSynced?: boolean }>(
+        `/api/movies/${movie.id}/watched`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            watched: nextWatched,
+            ...(contextListId ? { listId: contextListId } : {}),
+          }),
+        }
+      );
       setMovies((prev) => prev.map((m) => (m.id === movie.id ? res.movie : m)));
       if (detailMovie?.id === movie.id) setDetailMovie(res.movie);
       const memberListIds = new Set(
@@ -1401,23 +1424,27 @@ export default function App() {
                   <div className="inline-flex items-center p-0.5 sm:p-1 rounded-md sm:rounded-lg bg-[#1a1613] border border-[#f4efe6]/10">
                     <button
                       type="button"
-                      onClick={() => setViewMode('shelf')}
+                      onClick={() => handleSetViewMode('shelf')}
                       aria-label="Shelf poster view"
-                      className={`min-h-[28px] min-w-[30px] sm:min-h-[30px] sm:min-w-[32px] flex items-center justify-center rounded transition-colors ${
+                      title="Shelf view"
+                      className={`min-h-[28px] px-2 sm:min-h-[30px] sm:px-2.5 inline-flex items-center gap-1.5 rounded text-[11px] sm:text-xs font-medium transition-colors ${
                         viewMode === 'shelf' ? 'bg-[#2e241b] text-[#f0c078]' : 'text-[#8f8576] hover:text-[#f4efe6]'
                       }`}
                     >
                       <LayoutGrid className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      <span className="hidden sm:inline">Shelf</span>
                     </button>
                     <button
                       type="button"
-                      onClick={() => setViewMode('list')}
+                      onClick={() => handleSetViewMode('list')}
                       aria-label="Catalog list view"
-                      className={`min-h-[28px] min-w-[30px] sm:min-h-[30px] sm:min-w-[32px] flex items-center justify-center rounded transition-colors ${
+                      title="List view"
+                      className={`min-h-[28px] px-2 sm:min-h-[30px] sm:px-2.5 inline-flex items-center gap-1.5 rounded text-[11px] sm:text-xs font-medium transition-colors ${
                         viewMode === 'list' ? 'bg-[#2e241b] text-[#f0c078]' : 'text-[#8f8576] hover:text-[#f4efe6]'
                       }`}
                     >
                       <ListIcon className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                      <span className="hidden sm:inline">List</span>
                     </button>
                   </div>
                 </div>
@@ -1830,8 +1857,11 @@ export default function App() {
                                         selected={selectedMovieIds.has(movie.id)}
                                         canEdit={user.role === 'admin' || movie.addedBy === user.id}
                                         onToggleSelect={(m) => toggleMovieSelected(m.id)}
-                                        onOpen={(m) => setDetailMovie(m)}
-                                        onToggleWatched={(m) => void handleToggleWatched(m)}
+                                        onOpen={(m) => {
+                                          setDetailContextListId(list.id);
+                                          setDetailMovie(m);
+                                        }}
+                                        onToggleWatched={(m) => void handleToggleWatched(m, list.id)}
                                       />
                                     ))}
                                   </div>
@@ -1910,10 +1940,18 @@ export default function App() {
                             ? m.listNames.join(', ')
                             : m.listName;
                         const isSelected = selectedMovieIds.has(m.id);
+                        const poster = safeExternalUrl(m.posterUrl);
                         return (
                           <tr
                             key={m.id}
-                            onClick={() => (selectMode ? toggleMovieSelected(m.id) : setDetailMovie(m))}
+                            onClick={() => {
+                              if (selectMode) {
+                                toggleMovieSelected(m.id);
+                              } else {
+                                setDetailContextListId(undefined);
+                                setDetailMovie(m);
+                              }
+                            }}
                             className={`cursor-pointer transition-colors ${
                               isSelected ? 'bg-[#2a2117]' : 'hover:bg-[#241e19]'
                             }`}
@@ -1938,43 +1976,65 @@ export default function App() {
                               </td>
                             )}
                             <td className="py-2.5 px-4">
-                              {user.role === 'admin' || m.addedBy === user.id ? (
-                                <button
-                                  type="button"
-                                  aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    void handleToggleWatched(m);
-                                  }}
-                                  className={`w-6 h-6 rounded border flex items-center justify-center ${
-                                    m.watched
-                                      ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
-                                      : 'border-[#f4efe6]/40 text-transparent'
-                                  }`}
-                                >
-                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
-                                </button>
-                              ) : (
-                                <span
-                                  aria-label={m.watched ? 'Watched' : 'Unwatched'}
-                                  className={`w-6 h-6 rounded border flex items-center justify-center ${
-                                    m.watched
-                                      ? 'bg-[#d4943a]/80 border-[#f0c078] text-[#14110f]'
-                                      : 'border-[#f4efe6]/20 text-transparent'
-                                  }`}
-                                >
-                                  <Check className="w-3.5 h-3.5 stroke-[3]" />
-                                </span>
-                              )}
+                              <button
+                                type="button"
+                                aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
+                                title={
+                                  isShared
+                                    ? m.watched
+                                      ? 'Watched (shared shelf) — click to mark unwatched for everyone on the shelf'
+                                      : 'Mark watched for everyone on the shared shelf'
+                                    : m.watched
+                                      ? 'Watched — click to mark unwatched'
+                                      : 'Mark as watched'
+                                }
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleToggleWatched(m);
+                                }}
+                                className={`w-6 h-6 rounded border flex items-center justify-center transition-colors ${
+                                  m.watched
+                                    ? 'bg-[#d4943a] border-[#f0c078] text-[#14110f]'
+                                    : 'border-[#f4efe6]/40 text-transparent hover:border-[#d4943a]'
+                                }`}
+                              >
+                                <Check className="w-3.5 h-3.5 stroke-[3]" />
+                              </button>
                             </td>
-                            <td className="py-2.5 px-4">
-                              <div className="font-semibold text-[#f4efe6]">
-                                {m.title}
-                                {m.year && (
-                                  <span className="ml-2 text-xs font-mono font-normal text-[#8f8576] tabular-nums">
-                                    {m.year}
-                                  </span>
-                                )}
+                            <td className="py-2 px-4">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-9 h-[52px] shrink-0 rounded overflow-hidden bg-[#241e19] border border-[#f4efe6]/10 flex items-center justify-center">
+                                  {poster ? (
+                                    <img
+                                      src={poster}
+                                      alt=""
+                                      loading="lazy"
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <Film className="w-4 h-4 text-[#d4943a]/70" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[#f4efe6] truncate">
+                                    {m.title}
+                                    {m.year && (
+                                      <span className="ml-2 text-xs font-mono font-normal text-[#8f8576] tabular-nums">
+                                        {m.year}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-[#8f8576] truncate sm:hidden">
+                                    {shelfLabel}
+                                    {m.platformName ? ` · ${m.platformName}` : ''}
+                                  </div>
+                                  {m.director && (
+                                    <div className="hidden sm:block text-[11px] text-[#8f8576] truncate">
+                                      {m.director}
+                                    </div>
+                                  )}
+                                </div>
                               </div>
                             </td>
                             <td className={`py-2.5 px-4 hidden sm:table-cell text-xs ${isShared ? 'text-[#8ad0d0]' : 'text-[#b8ae9e]'}`}>
@@ -2207,14 +2267,18 @@ export default function App() {
         currentUser={user}
         users={users}
         lists={lists}
-        onClose={() => setDetailMovie(null)}
+        onClose={() => {
+          setDetailMovie(null);
+          setDetailContextListId(undefined);
+        }}
         onEdit={(m) => {
           setDetailMovie(null);
+          setDetailContextListId(undefined);
           setEditingMovie(m);
           setAddModalMode('manual');
           setAddModalOpen(true);
         }}
-        onToggleWatched={(m) => void handleToggleWatched(m)}
+        onToggleWatched={(m) => void handleToggleWatched(m, detailContextListId)}
         onListsChanged={(updatedMovie) => {
           setMovies((prev) =>
             prev.map((m) => (m.id === updatedMovie.id ? updatedMovie : m))
