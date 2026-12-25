@@ -116,6 +116,7 @@ export interface Recommendation {
   fromUserName: string;
   toUserId: number;
   toUserName: string;
+  movieId?: number | null;
   title: string;
   year: number | null;
   posterUrl: string;

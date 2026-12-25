@@ -45,6 +45,7 @@ import {
   getAppSetting,
   getMovieByIdForUser,
   getMovieReviews,
+  getRecommendationById,
   getRecommendationsForUser,
   getStorageStatus,
   getUserByEmail,
@@ -1645,6 +1646,70 @@ app.get('/api/recommendations', authRequired, async (req: AuthenticatedRequest, 
   res.json(data);
 });
 
+async function deliverRecommendationEmail(
+  req: express.Request,
+  recommendation: Awaited<ReturnType<typeof createRecommendation>>,
+  targetUser: { id: number; name: string; email: string },
+  sender: { id: number; name: string },
+  linkableMovieId: number | null,
+  event: 'sent' | 'resent'
+): Promise<{ emailSent: boolean; emailStatus: 'sent' | 'unavailable' | 'failed'; movieUrl: string }> {
+  const baseUrl = getPublicBaseUrl(req);
+  const recommendationsUrl = `${baseUrl}/?tab=picks&recId=${encodeURIComponent(String(recommendation.id))}`;
+  const movieUrl = linkableMovieId
+    ? `${baseUrl}/?movieId=${encodeURIComponent(String(linkableMovieId))}`
+    : recommendationsUrl;
+
+  let emailSent = false;
+  let emailStatus: 'sent' | 'unavailable' | 'failed' = 'unavailable';
+  try {
+    const template = await getStoredRecommendationEmailTemplate();
+    const mailResult = await sendRecommendationEmail(targetUser.email, template, {
+      recipientName: targetUser.name,
+      senderName: sender.name,
+      movieTitle: recommendation.title,
+      movieYear: recommendation.year,
+      movieUrl,
+      recommendationsUrl,
+      message: recommendation.message,
+      platformName: recommendation.platformName,
+      platformUrl: recommendation.platformUrl,
+    });
+    emailSent = mailResult.sent;
+    emailStatus = mailResult.sent ? 'sent' : 'unavailable';
+  } catch (mailErr) {
+    emailStatus = 'failed';
+    logger.error(
+      event === 'resent' ? 'Movie suggestion resend email failed' : 'Movie suggestion email failed',
+      mailErr,
+      {
+        recommendationId: recommendation.id,
+        fromUserId: sender.id,
+        toUserId: targetUser.id,
+        toEmail: targetUser.email,
+        title: recommendation.title,
+      }
+    );
+  }
+
+  logger.info(event === 'resent' ? 'Movie suggestion resent' : 'Movie suggestion sent', {
+    recommendationId: recommendation.id,
+    fromUserId: sender.id,
+    fromUserName: sender.name,
+    toUserId: targetUser.id,
+    toUserName: targetUser.name,
+    toEmail: targetUser.email,
+    title: recommendation.title,
+    year: recommendation.year,
+    movieId: linkableMovieId,
+    movieUrl,
+    emailSent,
+    emailStatus,
+  });
+
+  return { emailSent, emailStatus, movieUrl };
+}
+
 app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest, res) => {
   try {
     const toUserId = Number(req.body?.toUserId);
@@ -1673,6 +1738,7 @@ app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest,
 
     const recommendation = await createRecommendation(req.user!.id, {
       toUserId,
+      movieId: rawMovieId && rawMovieId > 0 ? rawMovieId : null,
       title,
       year: parseOptionalInt(req.body?.year),
       posterUrl: sanitizeUrl(req.body?.posterUrl),
@@ -1683,59 +1749,70 @@ app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest,
       message: typeof req.body?.message === 'string' ? req.body.message.slice(0, 500) : '',
     });
 
-    const baseUrl = getPublicBaseUrl(req);
-    const recommendationsUrl = `${baseUrl}/?tab=picks&recId=${encodeURIComponent(String(recommendation.id))}`;
-    const movieUrl = linkableMovieId
-      ? `${baseUrl}/?movieId=${encodeURIComponent(String(linkableMovieId))}`
-      : recommendationsUrl;
-
-    let emailSent = false;
-    let emailStatus: 'sent' | 'unavailable' | 'failed' = 'unavailable';
-    try {
-      const template = await getStoredRecommendationEmailTemplate();
-      const mailResult = await sendRecommendationEmail(targetUser.email, template, {
-        recipientName: targetUser.name,
-        senderName: req.user!.name,
-        movieTitle: recommendation.title,
-        movieYear: recommendation.year,
-        movieUrl,
-        recommendationsUrl,
-        message: recommendation.message,
-        platformName: recommendation.platformName,
-        platformUrl: recommendation.platformUrl,
-      });
-      emailSent = mailResult.sent;
-      emailStatus = mailResult.sent ? 'sent' : 'unavailable';
-    } catch (mailErr) {
-      emailStatus = 'failed';
-      logger.error('Movie suggestion email failed', mailErr, {
-        recommendationId: recommendation.id,
-        fromUserId: req.user!.id,
-        toUserId: targetUser.id,
-        toEmail: targetUser.email,
-        title: recommendation.title,
-      });
-    }
-
-    logger.info('Movie suggestion sent', {
-      recommendationId: recommendation.id,
-      fromUserId: req.user!.id,
-      fromUserName: req.user!.name,
-      toUserId: targetUser.id,
-      toUserName: targetUser.name,
-      toEmail: targetUser.email,
-      title: recommendation.title,
-      year: recommendation.year,
-      movieId: linkableMovieId,
-      movieUrl,
-      emailSent,
-      emailStatus,
-    });
+    const { emailSent, emailStatus } = await deliverRecommendationEmail(
+      req,
+      recommendation,
+      targetUser,
+      { id: req.user!.id, name: req.user!.name },
+      linkableMovieId,
+      'sent'
+    );
 
     res.status(201).json({ recommendation, emailSent, emailStatus });
   } catch (err) {
     logger.error('Failed to send recommendation', err, { userId: req.user?.id });
     res.status(500).json({ error: 'Unable to send recommendation.' });
+  }
+});
+
+app.post('/api/recommendations/:id/resend', authRequired, async (req: AuthenticatedRequest, res) => {
+  const recId = Number(req.params.id);
+  if (!Number.isInteger(recId) || recId <= 0) {
+    res.status(400).json({ error: 'Invalid recommendation ID.' });
+    return;
+  }
+  try {
+    const rec = await getRecommendationById(recId);
+    if (!rec) {
+      res.status(404).json({ error: 'Suggestion not found.' });
+      return;
+    }
+    const isAdmin = req.user!.role === 'admin';
+    if (rec.fromUserId !== req.user!.id && !isAdmin) {
+      logger.warn('Recommendation resend denied', { recId, userId: req.user!.id });
+      res.status(403).json({ error: 'Only the sender or an administrator can resend this suggestion.' });
+      return;
+    }
+    const targetUser = await getUserById(rec.toUserId);
+    if (!targetUser) {
+      res.status(404).json({ error: 'Recipient account no longer exists.' });
+      return;
+    }
+
+    let linkableMovieId: number | null = null;
+    if (rec.movieId && rec.movieId > 0) {
+      const senderCanSee = await getMovieByIdForUser(rec.fromUserId, rec.movieId);
+      if (senderCanSee) {
+        const recipientCanSee = await getMovieByIdForUser(targetUser.id, rec.movieId);
+        if (recipientCanSee) {
+          linkableMovieId = recipientCanSee.id;
+        }
+      }
+    }
+
+    const { emailSent, emailStatus } = await deliverRecommendationEmail(
+      req,
+      rec,
+      targetUser,
+      { id: rec.fromUserId, name: rec.fromUserName },
+      linkableMovieId,
+      'resent'
+    );
+
+    res.json({ recommendation: rec, emailSent, emailStatus });
+  } catch (err) {
+    logger.error('Failed to resend recommendation', err, { recId, userId: req.user?.id });
+    res.status(500).json({ error: 'Unable to resend suggestion.' });
   }
 });
 

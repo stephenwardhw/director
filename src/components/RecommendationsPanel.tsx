@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Disc3, ExternalLink, Film, Play, Plus, Search, Send, Trash2, Tv, X } from 'lucide-react';
+import { Disc3, ExternalLink, Film, Play, Plus, RotateCw, Search, Send, Trash2, Tv, X } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
 import type { Movie, MovieList, Platform, Recommendation, User } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -46,6 +46,7 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   const [message, setMessage] = useState('');
 
   const [busy, setBusy] = useState(false);
+  const [resendingId, setResendingId] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [recToDelete, setRecToDelete] = useState<Recommendation | null>(null);
@@ -164,6 +165,29 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
       setError(err instanceof ApiError ? err.message : 'Unable to send suggestion.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleResend = async (rec: Recommendation) => {
+    setResendingId(rec.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ emailSent?: boolean; emailStatus?: 'sent' | 'unavailable' | 'failed' }>(
+        `/api/recommendations/${rec.id}/resend`,
+        { method: 'POST' }
+      );
+      if (res.emailStatus === 'sent') {
+        setNotice(`Resent "${rec.title}" to ${rec.toUserName}.`);
+      } else if (res.emailStatus === 'unavailable') {
+        setError('SMTP is not configured in .env, so the suggestion email could not be resent.');
+      } else {
+        setError(`Could not resend the email for "${rec.title}". Check SMTP settings and PM2 logs.`);
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to resend suggestion.');
+    } finally {
+      setResendingId(null);
     }
   };
 
@@ -568,14 +592,29 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                         )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setRecToDelete(rec)}
-                      aria-label="Delete suggestion"
-                      className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#a59b8b] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={resendingId === rec.id}
+                        onClick={() => void handleResend(rec)}
+                        aria-label={`Resend suggestion for ${rec.title} to ${rec.toUserName}`}
+                        title={`Resend email to ${rec.toUserName}`}
+                        className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium text-[#f0c078] hover:text-[#f4efe6] hover:bg-[#2a231d] border border-[#f4efe6]/10 inline-flex items-center gap-1.5 disabled:opacity-50"
+                      >
+                        <RotateCw className={`w-3.5 h-3.5 ${resendingId === rec.id ? 'animate-spin' : ''}`} />
+                        <span className="hidden sm:inline">
+                          {resendingId === rec.id ? 'Sending…' : 'Resend'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRecToDelete(rec)}
+                        aria-label="Delete suggestion"
+                        className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-lg text-[#a59b8b] hover:text-[#f49f9f] hover:bg-[#9f2b2b]/20"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
                 );
               })}

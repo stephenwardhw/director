@@ -120,6 +120,7 @@ interface MemoryStore {
     id: number;
     fromUserId: number;
     toUserId: number;
+    movieId: number | null;
     title: string;
     year: number | null;
     posterUrl: string;
@@ -468,6 +469,7 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
       id INT AUTO_INCREMENT PRIMARY KEY,
       from_user_id INT NOT NULL,
       to_user_id INT NOT NULL,
+      movie_id INT NULL,
       title VARCHAR(255) NOT NULL,
       year INT NULL,
       poster_url VARCHAR(1000) NOT NULL DEFAULT '',
@@ -520,6 +522,15 @@ async function initMySqlSchema(p: mysql.Pool): Promise<void> {
   );
   if (collapsedColRows.length === 0) {
     await p.query('ALTER TABLE users ADD COLUMN collapsed_list_ids TEXT NULL');
+  }
+
+  // Safely migrate existing recommendations tables created before movie_id existed
+  const [recMovieColRows] = await p.execute<mysql.RowDataPacket[]>(
+    `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'recommendations' AND COLUMN_NAME = 'movie_id'`
+  );
+  if (recMovieColRows.length === 0) {
+    await p.query('ALTER TABLE recommendations ADD COLUMN movie_id INT NULL AFTER to_user_id');
   }
 
   // Track one-time data migrations so historical backfills do not overwrite future records
@@ -2239,6 +2250,7 @@ export async function getRecommendationsForUser(userId: number): Promise<{
     id: number;
     fromUserId: number;
     toUserId: number;
+    movieId: number | null;
     title: string;
     year: number | null;
     posterUrl: string;
@@ -2258,7 +2270,7 @@ export async function getRecommendationsForUser(userId: number): Promise<{
 
   if (activeDriver === 'mysql' && pool) {
     const [rows] = await pool.execute<mysql.RowDataPacket[]>(
-      `SELECT id, from_user_id, to_user_id, title, year, poster_url, imdb_id, imdb_url,
+      `SELECT id, from_user_id, to_user_id, movie_id, title, year, poster_url, imdb_id, imdb_url,
               platform_id, platform_url, message, status, created_at
        FROM recommendations
        WHERE to_user_id = ? OR from_user_id = ?
@@ -2270,6 +2282,7 @@ export async function getRecommendationsForUser(userId: number): Promise<{
         id: Number(r.id),
         fromUserId: Number(r.from_user_id),
         toUserId: Number(r.to_user_id),
+        movieId: r.movie_id !== null && r.movie_id !== undefined ? Number(r.movie_id) : null,
         title: String(r.title),
         year: r.year !== null ? Number(r.year) : null,
         posterUrl: String(r.poster_url || ''),
@@ -2299,10 +2312,72 @@ export async function getRecommendationsForUser(userId: number): Promise<{
   return { incoming, sent };
 }
 
+export async function getRecommendationById(recId: number): Promise<Recommendation | null> {
+  await ensureDbReady();
+  const [users, platforms] = await Promise.all([getAllUsers(), getAllPlatforms()]);
+  const userMap = new Map(users.map((u) => [u.id, u]));
+  const platformMap = new Map(platforms.map((p) => [p.id, p]));
+
+  const decorate = (r: {
+    id: number;
+    fromUserId: number;
+    toUserId: number;
+    movieId: number | null;
+    title: string;
+    year: number | null;
+    posterUrl: string;
+    imdbId: string;
+    imdbUrl: string;
+    platformId: number | null;
+    platformUrl: string;
+    message: string;
+    status: 'pending' | 'added' | 'dismissed';
+    createdAt: string;
+  }): Recommendation => ({
+    ...r,
+    fromUserName: userMap.get(r.fromUserId)?.name || 'Member',
+    toUserName: userMap.get(r.toUserId)?.name || 'Member',
+    platformName: r.platformId ? platformMap.get(r.platformId)?.name || '' : '',
+  });
+
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT id, from_user_id, to_user_id, movie_id, title, year, poster_url, imdb_id, imdb_url,
+              platform_id, platform_url, message, status, created_at
+       FROM recommendations
+       WHERE id = ?
+       LIMIT 1`,
+      [recId]
+    );
+    if (rows.length === 0) return null;
+    const r = rows[0];
+    return decorate({
+      id: Number(r.id),
+      fromUserId: Number(r.from_user_id),
+      toUserId: Number(r.to_user_id),
+      movieId: r.movie_id !== null && r.movie_id !== undefined ? Number(r.movie_id) : null,
+      title: String(r.title),
+      year: r.year !== null ? Number(r.year) : null,
+      posterUrl: String(r.poster_url || ''),
+      imdbId: String(r.imdb_id || ''),
+      imdbUrl: String(r.imdb_url || ''),
+      platformId: r.platform_id !== null ? Number(r.platform_id) : null,
+      platformUrl: String(r.platform_url || ''),
+      message: String(r.message || ''),
+      status: r.status as 'pending' | 'added' | 'dismissed',
+      createdAt: new Date(r.created_at).toISOString(),
+    });
+  }
+
+  const found = mem.recommendations.find((r) => r.id === recId);
+  return found ? decorate(found) : null;
+}
+
 export async function createRecommendation(
   fromUserId: number,
   input: {
     toUserId: number;
+    movieId?: number | null;
     title: string;
     year?: number | null;
     posterUrl?: string;
@@ -2315,15 +2390,17 @@ export async function createRecommendation(
 ): Promise<Recommendation> {
   await ensureDbReady();
   let recId: number;
+  const movieId = input.movieId && input.movieId > 0 ? input.movieId : null;
   if (activeDriver === 'mysql' && pool) {
     const [result] = await pool.execute<mysql.ResultSetHeader>(
       `INSERT INTO recommendations (
-        from_user_id, to_user_id, title, year, poster_url, imdb_id, imdb_url,
+        from_user_id, to_user_id, movie_id, title, year, poster_url, imdb_id, imdb_url,
         platform_id, platform_url, message, status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
       [
         fromUserId,
         input.toUserId,
+        movieId,
         input.title.trim(),
         input.year ?? null,
         (input.posterUrl || '').trim(),
@@ -2341,6 +2418,7 @@ export async function createRecommendation(
       id: recId,
       fromUserId,
       toUserId: input.toUserId,
+      movieId,
       title: input.title.trim(),
       year: input.year ?? null,
       posterUrl: (input.posterUrl || '').trim(),
