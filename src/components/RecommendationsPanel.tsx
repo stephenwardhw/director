@@ -13,6 +13,7 @@ interface RecommendationsPanelProps {
   incoming: Recommendation[];
   sent: Recommendation[];
   onRefresh: () => Promise<void>;
+  onOpenMovie?: (movie: Movie) => void;
 }
 
 export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
@@ -24,6 +25,7 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   incoming,
   sent,
   onRefresh,
+  onOpenMovie,
 }) => {
   const otherUsers = users.filter((u) => u.id !== currentUser.id);
   const myLists = lists.filter((l) => !l.isSharedWithMe);
@@ -613,12 +615,43 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
             <div className="divide-y divide-[#f4efe6]/8 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
               {sent.map((rec) => {
                 const streamUrl = safeExternalUrl(rec.platformUrl);
+                const linkedMovie = (() => {
+                  if (rec.movieId) {
+                    const byId = movies.find((m) => m.id === rec.movieId);
+                    if (byId) return byId;
+                  }
+                  if (rec.imdbId) {
+                    const needle = rec.imdbId.trim().toLowerCase();
+                    const byImdb = movies.find((m) => m.imdbId && m.imdbId.trim().toLowerCase() === needle);
+                    if (byImdb) return byImdb;
+                  }
+                  const titleNeedle = rec.title.trim().toLowerCase();
+                  return movies.find(
+                    (m) =>
+                      m.title.trim().toLowerCase() === titleNeedle &&
+                      (rec.year == null || m.year === rec.year)
+                  );
+                })();
                 return (
                   <div key={rec.id} className="px-4 py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-[#f4efe6] truncate">
-                        {rec.title}
-                        {rec.year ? ` (${rec.year})` : ''}
+                        {linkedMovie && onOpenMovie ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenMovie(linkedMovie)}
+                            title={`View details for ${rec.title}`}
+                            className="text-left text-[#f4efe6] hover:text-[#f0c078] hover:underline underline-offset-2 transition-colors truncate max-w-full"
+                          >
+                            {rec.title}
+                            {rec.year ? ` (${rec.year})` : ''}
+                          </button>
+                        ) : (
+                          <>
+                            {rec.title}
+                            {rec.year ? ` (${rec.year})` : ''}
+                          </>
+                        )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#a59b8b]">
                         <span>To {rec.toUserName} · {rec.status}</span>

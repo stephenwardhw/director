@@ -2127,6 +2127,10 @@ export default function App() {
             incoming={recommendations.incoming}
             sent={recommendations.sent}
             onRefresh={() => loadLibrary(false)}
+            onOpenMovie={(movie) => {
+              setDetailContextListId(undefined);
+              setDetailMovie(movie);
+            }}
           />
         )}
       </main>
