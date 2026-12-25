@@ -36,6 +36,8 @@ const EMAIL_PLACEHOLDERS: Array<{ token: string; label: string }> = [
   { token: '{{platformBlock}}', label: 'Formatted watch line' },
   { token: '{{platformName}}', label: 'Platform name' },
   { token: '{{platformUrl}}', label: 'Streaming URL' },
+  { token: '{{imdbBlock}}', label: 'Formatted IMDb line' },
+  { token: '{{imdbUrl}}', label: 'IMDb link' },
 ];
 
 const SAMPLE_PREVIEW_TOKENS: Record<string, string> = {
@@ -49,6 +51,8 @@ const SAMPLE_PREVIEW_TOKENS: Record<string, string> = {
   platformName: 'Max',
   platformUrl: 'https://www.max.com',
   platformBlock: 'Where to watch: Max (https://www.max.com)\n\n',
+  imdbUrl: 'https://www.imdb.com/title/tt0083658/',
+  imdbBlock: 'IMDb: https://www.imdb.com/title/tt0083658/\n\n',
   movieUrl: 'https://director.example.com/?movieId=42',
   recommendationsUrl: 'https://director.example.com/?tab=picks&recId=7',
 };

@@ -1708,6 +1708,8 @@ async function deliverRecommendationEmail(
       message: recommendation.message,
       platformName: recommendation.platformName,
       platformUrl: recommendation.platformUrl,
+      imdbId: recommendation.imdbId,
+      imdbUrl: recommendation.imdbUrl,
     });
     emailSent = mailResult.sent;
     emailStatus = mailResult.sent ? 'sent' : 'unavailable';

@@ -134,6 +134,8 @@ export interface RecommendationEmailVariables {
   message?: string;
   platformName?: string;
   platformUrl?: string;
+  imdbId?: string;
+  imdbUrl?: string;
 }
 
 function escapeHtml(raw: string): string {
@@ -188,6 +190,13 @@ export function renderRecommendationEmail(
   const cleanPlatformName = (vars.platformName || '').trim();
   const cleanPlatformUrl =
     vars.platformUrl && isSafeEmailHref(vars.platformUrl) ? vars.platformUrl.trim() : '';
+  const cleanImdbId = (vars.imdbId || '').trim();
+  const cleanImdbUrl =
+    vars.imdbUrl && isSafeEmailHref(vars.imdbUrl)
+      ? vars.imdbUrl.trim()
+      : /^tt\d+$/i.test(cleanImdbId)
+        ? `https://www.imdb.com/title/${cleanImdbId}/`
+        : '';
   const cleanMovieUrl = isSafeEmailHref(vars.movieUrl) ? vars.movieUrl.trim() : '';
   const cleanRecsUrl = isSafeEmailHref(vars.recommendationsUrl)
     ? vars.recommendationsUrl.trim()
@@ -206,6 +215,8 @@ export function renderRecommendationEmail(
     platformBlock = `Streaming link: ${cleanPlatformUrl}\n\n`;
   }
 
+  const imdbBlock = cleanImdbUrl ? `IMDb: ${cleanImdbUrl}\n\n` : '';
+
   const tokens: Record<string, string> = {
     recipientName: vars.recipientName,
     senderName: vars.senderName,
@@ -217,6 +228,8 @@ export function renderRecommendationEmail(
     platformName: cleanPlatformName,
     platformUrl: cleanPlatformUrl,
     platformBlock,
+    imdbUrl: cleanImdbUrl,
+    imdbBlock,
     movieUrl: cleanMovieUrl,
     recommendationsUrl: cleanRecsUrl,
   };
