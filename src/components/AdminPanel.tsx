@@ -8,6 +8,7 @@ import {
   Plus,
   RotateCcw,
   Save,
+  Share2,
   Shield,
   Trash2,
   Tv,
@@ -16,12 +17,26 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest } from '../lib/api';
-import type { AdminOverview, Platform, RecommendationEmailTemplate, User } from '../types';
+import {
+  SAMPLE_SOCIAL_VARS,
+  SOCIAL_PLATFORM_META,
+  SOCIAL_SHARE_PLACEHOLDERS,
+  renderSocialTemplate,
+} from '../lib/socialShare';
+import type {
+  AdminOverview,
+  Platform,
+  RecommendationEmailTemplate,
+  SocialPlatformConfig,
+  SocialPlatformId,
+  SocialShareSettings,
+  User,
+} from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
 
-type AdminTab = 'overview' | 'users' | 'platforms' | 'emails';
+type AdminTab = 'overview' | 'users' | 'platforms' | 'emails' | 'social';
 
-const ADMIN_TABS: AdminTab[] = ['overview', 'users', 'platforms', 'emails'];
+const ADMIN_TABS: AdminTab[] = ['overview', 'users', 'platforms', 'emails', 'social'];
 
 const EMAIL_PLACEHOLDERS: Array<{ token: string; label: string }> = [
   { token: '{{recipientName}}', label: 'Recipient name' },
@@ -117,10 +132,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
   const subjectInputRef = useRef<HTMLInputElement | null>(null);
   const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  // Social & messaging share settings state
+  const [socialDraft, setSocialDraft] = useState<SocialPlatformConfig[]>([]);
+  const [socialDirty, setSocialDirty] = useState(false);
+  const [selectedSocialId, setSelectedSocialId] = useState<SocialPlatformId>('whatsapp');
+  const socialTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
   const [confirmTarget, setConfirmTarget] = useState<
     | { kind: 'platform'; item: Platform }
     | { kind: 'user'; item: User }
     | { kind: 'reset-email-template' }
+    | { kind: 'reset-social-share' }
     | null
   >(null);
   const [busy, setBusy] = useState(false);
@@ -151,6 +173,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
         setEmailSubject(data.recommendationEmailTemplate.subject);
         setEmailBody(data.recommendationEmailTemplate.body);
         setEmailDirty(false);
+      }
+      if (syncEmailTemplate || !socialDirty) {
+        setSocialDraft(data.socialShareSettings.platforms.map((p) => ({ ...p })));
+        setSocialDirty(false);
       }
     } catch (err) {
       setBlockedError(err instanceof ApiError ? err.message : 'Unable to load administration panel.');
@@ -233,6 +259,80 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
       showNotice(res.message || 'Recommendation email template saved.');
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to save email template.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const selectedSocialPlatform = useMemo(
+    () => socialDraft.find((p) => p.id === selectedSocialId) || socialDraft[0] || null,
+    [socialDraft, selectedSocialId]
+  );
+
+  const socialPreview = useMemo(() => {
+    if (!selectedSocialPlatform) return '';
+    return renderSocialTemplate(selectedSocialPlatform.template, SAMPLE_SOCIAL_VARS).text;
+  }, [selectedSocialPlatform]);
+
+  const toggleSocialPlatform = (id: SocialPlatformId) => {
+    setSocialDraft((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
+    );
+    setSocialDirty(true);
+  };
+
+  const updateSocialTemplate = (id: SocialPlatformId, template: string) => {
+    setSocialDraft((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, template } : p))
+    );
+    setSocialDirty(true);
+  };
+
+  const insertSocialPlaceholder = (token: string) => {
+    if (!selectedSocialPlatform) return;
+    const el = socialTextareaRef.current;
+    const current = selectedSocialPlatform.template;
+    const start = el?.selectionStart ?? current.length;
+    const end = el?.selectionEnd ?? current.length;
+    const next = `${current.slice(0, start)}${token}${current.slice(end)}`;
+    updateSocialTemplate(selectedSocialPlatform.id, next);
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        const pos = start + token.length;
+        el.setSelectionRange(pos, pos);
+      }
+    });
+  };
+
+  const handleSaveSocialSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ settings: SocialShareSettings; message: string }>(
+        '/api/admin/social-share',
+        {
+          method: 'PUT',
+          body: JSON.stringify({
+            platforms: socialDraft.map((p) => ({
+              id: p.id,
+              enabled: p.enabled,
+              template: p.template.trim(),
+            })),
+          }),
+        }
+      );
+      setSocialDraft(res.settings.platforms.map((p) => ({ ...p })));
+      setSocialDirty(false);
+      setOverview((prev) =>
+        prev ? { ...prev, socialShareSettings: res.settings } : prev
+      );
+      showNotice(res.message || 'Social & messaging share settings saved.');
+      await onDataChanged();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to save social share settings.');
     } finally {
       setBusy(false);
     }
@@ -433,6 +533,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
         showNotice(`Deleted user "${confirmTarget.item.name}".`);
         await loadOverview();
         await onDataChanged();
+      } else if (confirmTarget.kind === 'reset-social-share') {
+        const res = await apiRequest<{ settings: SocialShareSettings; message: string }>(
+          '/api/admin/social-share/reset',
+          { method: 'POST' }
+        );
+        setSocialDraft(res.settings.platforms.map((p) => ({ ...p })));
+        setSocialDirty(false);
+        setOverview((prev) =>
+          prev ? { ...prev, socialShareSettings: res.settings } : prev
+        );
+        showNotice(res.message || 'Social & messaging share settings reset to default.');
+        await onDataChanged();
       } else {
         const res = await apiRequest<{ template: RecommendationEmailTemplate; message: string }>(
           '/api/admin/email-templates/recommendation/reset',
@@ -475,6 +587,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
 
   const pendingVerificationCount = overview.users.filter((u) => !u.emailVerified).length;
 
+  const enabledSocialCount = socialDraft.filter((p) => p.enabled).length;
+
   const tabs: Array<{
     id: AdminTab;
     label: string;
@@ -490,6 +604,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
     },
     { id: 'platforms', label: 'Platforms', icon: Tv, badge: String(overview.platformCount) },
     { id: 'emails', label: 'Email Templates', icon: Mail },
+    {
+      id: 'social',
+      label: 'Social & Sharing',
+      icon: Share2,
+      badge: `${enabledSocialCount}/${socialDraft.length || overview.socialShareSettings.platforms.length}`,
+    },
   ];
 
   return (
@@ -646,6 +766,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
               </div>
               <p className="text-xs text-[#a59b8b] leading-relaxed">
                 Customize the subject and message sent when one member suggests a movie to another.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => selectTab('social')}
+              className="text-left rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 hover:border-[#d4943a]/50 transition-colors space-y-2 md:col-span-3"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-[#f0c078]">
+                  <Share2 className="w-4 h-4" />
+                  <span className="text-sm font-semibold text-[#f4efe6]">Social &amp; Messaging Sharing</span>
+                </div>
+                <span className="text-xs font-mono text-[#a59b8b] tabular-nums">
+                  {enabledSocialCount} enabled
+                </span>
+              </div>
+              <p className="text-xs text-[#a59b8b] leading-relaxed">
+                Choose which messaging apps and social sites (WhatsApp, Messenger, X, Bluesky, Threads, Facebook, Telegram, SMS, Reddit) users can share suggestions to and edit their post templates.
               </p>
             </button>
           </div>
@@ -1092,6 +1231,201 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
         </section>
       )}
 
+      {/* SOCIAL & SHARING TAB */}
+      {activeTab === 'social' && (
+        <section
+          role="tabpanel"
+          id="admin-panel-social"
+          aria-labelledby="admin-tab-social"
+          className="space-y-5"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">
+                Social &amp; Messaging Sharing
+              </h3>
+              <p className="text-xs text-[#a59b8b]">
+                Toggle which apps and social networks users can suggest movies through, and customize each post template.
+              </p>
+            </div>
+            <div className="text-xs text-[#b8ae9e]">
+              Enabled:{' '}
+              <span className="font-mono text-[#f0c078] tabular-nums">
+                {enabledSocialCount} / {socialDraft.length}
+              </span>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveSocialSettings} className="space-y-5">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Platform allowlist */}
+              <div className="lg:col-span-5 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-4 space-y-4">
+                {(['messaging', 'social'] as const).map((group) => {
+                  const groupItems = socialDraft.filter(
+                    (p) => SOCIAL_PLATFORM_META[p.id].category === group
+                  );
+                  return (
+                    <div key={group} className="space-y-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-[#8f8576] px-1">
+                        {group === 'messaging' ? 'Messaging Apps' : 'Social Media'}
+                      </div>
+                      <div className="space-y-1.5">
+                        {groupItems.map((plat) => {
+                          const selected = selectedSocialPlatform?.id === plat.id;
+                          return (
+                            <div
+                              key={plat.id}
+                              onClick={() => setSelectedSocialId(plat.id)}
+                              className={`flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                selected
+                                  ? 'bg-[#2a221b] border-[#d4943a]/50'
+                                  : 'bg-[#14110f] border-[#f4efe6]/10 hover:border-[#f4efe6]/22'
+                              }`}
+                            >
+                              <div className="flex items-center gap-3 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={plat.enabled}
+                                  aria-label={`Allow sharing via ${plat.label}`}
+                                  onClick={(e) => e.stopPropagation()}
+                                  onChange={() => toggleSocialPlatform(plat.id)}
+                                  className="w-4 h-4 accent-[#d4943a] shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="text-sm font-medium text-[#f4efe6] truncate">
+                                    {plat.label}
+                                  </div>
+                                  <div className="text-[11px] text-[#8f8576]">
+                                    {plat.enabled ? 'Allowed for users' : 'Hidden from users'}
+                                  </div>
+                                </div>
+                              </div>
+                              <span
+                                className={`text-[11px] font-medium shrink-0 ${
+                                  selected ? 'text-[#f0c078]' : 'text-[#8f8576]'
+                                }`}
+                              >
+                                {selected ? 'Editing' : 'Edit'}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Template editor + live preview */}
+              <div className="lg:col-span-7 space-y-4">
+                {selectedSocialPlatform && (
+                  <div className="rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-display text-lg tracking-wide text-[#f4efe6]">
+                          {selectedSocialPlatform.label} Template
+                        </h4>
+                        {SOCIAL_PLATFORM_META[selectedSocialPlatform.id].hint && (
+                          <p className="text-[11px] text-[#a59b8b] mt-0.5">
+                            {SOCIAL_PLATFORM_META[selectedSocialPlatform.id].hint}
+                          </p>
+                        )}
+                      </div>
+                      <label className="inline-flex items-center gap-2 text-xs text-[#f4efe6] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedSocialPlatform.enabled}
+                          onChange={() => toggleSocialPlatform(selectedSocialPlatform.id)}
+                          className="w-4 h-4 accent-[#d4943a]"
+                        />
+                        <span>Enabled</span>
+                      </label>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label
+                          htmlFor="social-tpl-body"
+                          className="text-xs font-medium text-[#d8cfc0]"
+                        >
+                          Post / Message Text *
+                        </label>
+                        <span className="text-[11px] font-mono text-[#8f8576] tabular-nums">
+                          {selectedSocialPlatform.template.length}/1000
+                        </span>
+                      </div>
+                      <textarea
+                        ref={socialTextareaRef}
+                        id="social-tpl-body"
+                        required
+                        maxLength={1000}
+                        rows={6}
+                        value={selectedSocialPlatform.template}
+                        onChange={(e) =>
+                          updateSocialTemplate(selectedSocialPlatform.id, e.target.value)
+                        }
+                        className="w-full rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 py-2.5 font-mono text-xs leading-relaxed text-[#f4efe6] focus:border-[#d4943a] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="space-y-2">
+                      <div className="text-xs text-[#a59b8b]">Insert placeholder:</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {SOCIAL_SHARE_PLACEHOLDERS.map((p) => (
+                          <button
+                            key={p.token}
+                            type="button"
+                            title={p.label}
+                            onClick={() => insertSocialPlaceholder(p.token)}
+                            className="px-2 py-1 rounded-md bg-[#14110f] border border-[#f4efe6]/12 text-[11px] font-mono text-[#f0c078] hover:border-[#d4943a]/60 hover:text-[#f4efe6] transition-colors"
+                          >
+                            {p.token}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-[#f4efe6]/10 space-y-2">
+                      <div className="text-xs font-medium text-[#d8cfc0]">
+                        Live Preview (sample movie)
+                      </div>
+                      <div className="rounded-lg bg-[#14110f] border border-[#f4efe6]/12 p-3.5 text-xs leading-relaxed text-[#e8dfcf] whitespace-pre-line break-words">
+                        {socialPreview || '(Empty template)'}
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#f4efe6]/10">
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setConfirmTarget({ kind: 'reset-social-share' })}
+                className="min-h-[42px] px-4 rounded-lg bg-[#2a231d] text-xs font-medium text-[#d8cfc0] hover:bg-[#3a2f26] inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset All to Default
+              </button>
+              <div className="flex items-center gap-3">
+                {socialDirty && (
+                  <span className="text-xs text-[#f0c078]">Unsaved changes</span>
+                )}
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="min-h-[42px] px-5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] inline-flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <Save className="w-4 h-4" />
+                  {busy ? 'Saving…' : 'Save Sharing Settings'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </section>
+      )}
+
       {/* Create / Edit User modal */}
       {userModalOpen && (
         <div
@@ -1262,16 +1596,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({ currentUser, onDataChang
             ? 'Delete Platform'
             : confirmTarget?.kind === 'user'
               ? 'Delete User Account'
-              : 'Reset Email Template'
+              : confirmTarget?.kind === 'reset-social-share'
+                ? 'Reset Social Sharing Settings'
+                : 'Reset Email Template'
         }
         description={
           confirmTarget?.kind === 'platform'
             ? `Delete "${confirmTarget.item.name}" from the platform list? Movies assigned to it will stay in the library as Unassigned.`
             : confirmTarget?.kind === 'user'
               ? `Permanently delete user "${confirmTarget.item.name}" (${confirmTarget.item.email}) and their owned lists?`
-              : 'Replace your current subject line and email body with the default Director suggestion template?'
+              : confirmTarget?.kind === 'reset-social-share'
+                ? 'Restore all social media and messaging platforms to their default allowed state and post templates?'
+                : 'Replace your current subject line and email body with the default Director suggestion template?'
         }
-        confirmLabel={confirmTarget?.kind === 'reset-email-template' ? 'Reset Template' : 'Delete'}
+        confirmLabel={
+          confirmTarget?.kind === 'reset-email-template' ||
+          confirmTarget?.kind === 'reset-social-share'
+            ? 'Reset Settings'
+            : 'Delete'
+        }
         busy={busy}
         onConfirm={() => void handleConfirmAction()}
         onCancel={() => setConfirmTarget(null)}

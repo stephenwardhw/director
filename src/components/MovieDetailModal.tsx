@@ -16,14 +16,18 @@ import {
   X,
 } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
-import type { Movie, MovieList, MovieReview, User } from '../types';
+import { getEnabledSocialPlatforms } from '../lib/socialShare';
+import type { Movie, MovieList, MovieReview, SocialShareSettings, User } from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SocialShareButtons } from './SocialShareButtons';
 
 interface MovieDetailModalProps {
   movie: Movie | null;
   currentUser: User;
   users: User[];
   lists: MovieList[];
+  socialShareSettings?: SocialShareSettings | null;
+  publicBaseUrl?: string;
   onClose: () => void;
   onEdit: (movie: Movie) => void;
   onToggleWatched: (movie: Movie) => void;
@@ -38,6 +42,8 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   currentUser,
   users,
   lists,
+  socialShareSettings = null,
+  publicBaseUrl = '',
   onClose,
   onEdit,
   onToggleWatched,
@@ -70,6 +76,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
   const otherUsers = users.filter((u) => u.id !== currentUser.id);
   const ownedLists = lists.filter((l) => l.ownerId === currentUser.id);
+  const hasEnabledSocial = getEnabledSocialPlatforms(socialShareSettings).length > 0;
 
   useEffect(() => {
     if (!movie) return;
@@ -499,7 +506,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       : 'Add to My Lists'}
                   </button>
 
-                  {otherUsers.length > 0 && (
+                  {(otherUsers.length > 0 || hasEnabledSocial) && (
                     <button
                       type="button"
                       onClick={() => {
@@ -620,82 +627,122 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                   </form>
                 )}
 
-                {suggestOpen && otherUsers.length > 0 && (
-                  <form
-                    onSubmit={handleSendSuggest}
-                    className="mt-4 rounded-xl bg-[#14110f] border border-[#f4efe6]/12 p-3.5 space-y-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="text-xs font-medium text-[#f0c078]">
-                        Suggest to {suggestUserIds.length > 0 ? `(${suggestUserIds.length} selected)` : 'users'}
-                      </div>
-                      {otherUsers.length > 1 && (
-                        <div className="flex items-center gap-2 text-[11px]">
+                {suggestOpen && (otherUsers.length > 0 || hasEnabledSocial) && (
+                  <div className="mt-4 rounded-xl bg-[#14110f] border border-[#f4efe6]/12 p-3.5 space-y-3.5">
+                    {otherUsers.length > 0 && (
+                      <form onSubmit={handleSendSuggest} className="space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="text-xs font-medium text-[#f0c078]">
+                            Suggest to {suggestUserIds.length > 0 ? `(${suggestUserIds.length} selected)` : 'users'}
+                          </div>
+                          {otherUsers.length > 1 && (
+                            <div className="flex items-center gap-2 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => setSuggestUserIds(otherUsers.map((u) => u.id))}
+                                className="text-[#f0c078] hover:underline"
+                              >
+                                All
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSuggestUserIds([])}
+                                className="text-[#a59b8b] hover:text-[#f4efe6]"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                        <div className="max-h-36 overflow-y-auto rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 divide-y divide-[#f4efe6]/6">
+                          {otherUsers.map((u) => {
+                            const checked = suggestUserIds.includes(u.id);
+                            return (
+                              <label
+                                key={u.id}
+                                className="flex items-center gap-2.5 px-3 py-2 text-xs text-[#f4efe6] hover:bg-[#241e19] cursor-pointer"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleSuggestUser(u.id)}
+                                  className="w-4 h-4 accent-[#d4943a] shrink-0"
+                                />
+                                <span className="truncate font-medium">{u.name}</span>
+                                <span className="truncate text-[#8f8576]">{u.email}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                        <input
+                          type="text"
+                          value={suggestMsg}
+                          onChange={(e) => setSuggestMsg(e.target.value)}
+                          placeholder="Optional note (e.g. Think you'll love the soundtrack)"
+                          className="w-full min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a]"
+                        />
+                        <div className="flex justify-end gap-2">
                           <button
                             type="button"
-                            onClick={() => setSuggestUserIds(otherUsers.map((u) => u.id))}
-                            className="text-[#f0c078] hover:underline"
+                            onClick={() => setSuggestOpen(false)}
+                            className="px-3 py-1.5 text-xs text-[#b8ae9e] hover:text-[#f4efe6]"
                           >
-                            All
+                            Cancel
                           </button>
                           <button
-                            type="button"
-                            onClick={() => setSuggestUserIds([])}
-                            className="text-[#a59b8b] hover:text-[#f4efe6]"
+                            type="submit"
+                            disabled={sendingSuggest || suggestUserIds.length === 0}
+                            className="px-4 py-1.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50"
                           >
-                            Clear
+                            {sendingSuggest
+                              ? 'Sending…'
+                              : suggestUserIds.length > 1
+                                ? `Send to ${suggestUserIds.length} Users`
+                                : 'Send Suggestion'}
                           </button>
                         </div>
-                      )}
-                    </div>
-                    <div className="max-h-36 overflow-y-auto rounded-lg bg-[#1a1613] border border-[#f4efe6]/12 divide-y divide-[#f4efe6]/6">
-                      {otherUsers.map((u) => {
-                        const checked = suggestUserIds.includes(u.id);
-                        return (
-                          <label
-                            key={u.id}
-                            className="flex items-center gap-2.5 px-3 py-2 text-xs text-[#f4efe6] hover:bg-[#241e19] cursor-pointer"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() => toggleSuggestUser(u.id)}
-                              className="w-4 h-4 accent-[#d4943a] shrink-0"
-                            />
-                            <span className="truncate font-medium">{u.name}</span>
-                            <span className="truncate text-[#8f8576]">{u.email}</span>
-                          </label>
-                        );
-                      })}
-                    </div>
-                    <input
-                      type="text"
-                      value={suggestMsg}
-                      onChange={(e) => setSuggestMsg(e.target.value)}
-                      placeholder="Optional note (e.g. Think you'll love the soundtrack)"
-                      className="w-full min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a]"
-                    />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setSuggestOpen(false)}
-                        className="px-3 py-1.5 text-xs text-[#b8ae9e] hover:text-[#f4efe6]"
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="submit"
-                        disabled={sendingSuggest || suggestUserIds.length === 0}
-                        className="px-4 py-1.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50"
-                      >
-                        {sendingSuggest
-                          ? 'Sending…'
-                          : suggestUserIds.length > 1
-                            ? `Send to ${suggestUserIds.length} Users`
-                            : 'Send Suggestion'}
-                      </button>
-                    </div>
-                  </form>
+                      </form>
+                    )}
+
+                    {hasEnabledSocial && (
+                      <div className={otherUsers.length > 0 ? 'pt-3 border-t border-[#f4efe6]/10 space-y-2.5' : 'space-y-2.5'}>
+                        {otherUsers.length === 0 && (
+                          <input
+                            type="text"
+                            value={suggestMsg}
+                            onChange={(e) => setSuggestMsg(e.target.value)}
+                            placeholder="Optional note (e.g. Think you'll love the soundtrack)"
+                            className="w-full min-h-[40px] rounded-lg bg-[#1a1613] border border-[#f4efe6]/14 px-3 text-sm text-[#f4efe6] placeholder:text-[#6f665a]"
+                          />
+                        )}
+                        <SocialShareButtons
+                          settings={socialShareSettings}
+                          publicBaseUrl={publicBaseUrl}
+                          movieId={movie.id}
+                          senderName={currentUser.name}
+                          movieTitle={movie.title}
+                          movieYear={movie.year}
+                          message={suggestMsg}
+                          platformName={movie.platformName}
+                          platformUrl={movie.platformUrl}
+                          imdbId={movie.imdbId}
+                          imdbUrl={movie.imdbUrl}
+                          heading={otherUsers.length > 0 ? 'Or share via messaging & social' : 'Share via messaging & social'}
+                        />
+                        {otherUsers.length === 0 && (
+                          <div className="flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => setSuggestOpen(false)}
+                              className="px-3 py-1 text-xs text-[#b8ae9e] hover:text-[#f4efe6]"
+                            >
+                              Close
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             </div>

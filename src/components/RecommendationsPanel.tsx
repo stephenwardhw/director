@@ -1,8 +1,17 @@
 import React, { useMemo, useState } from 'react';
 import { Disc3, ExternalLink, Film, Play, Plus, RotateCw, Search, Send, Trash2, Tv, X } from 'lucide-react';
 import { ApiError, apiRequest, safeExternalUrl } from '../lib/api';
-import type { Movie, MovieList, Platform, Recommendation, User } from '../types';
+import { getEnabledSocialPlatforms } from '../lib/socialShare';
+import type {
+  Movie,
+  MovieList,
+  Platform,
+  Recommendation,
+  SocialShareSettings,
+  User,
+} from '../types';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SocialShareButtons } from './SocialShareButtons';
 
 interface RecommendationsPanelProps {
   currentUser: User;
@@ -12,6 +21,8 @@ interface RecommendationsPanelProps {
   platforms: Platform[];
   incoming: Recommendation[];
   sent: Recommendation[];
+  socialShareSettings?: SocialShareSettings | null;
+  publicBaseUrl?: string;
   onRefresh: () => Promise<void>;
   onOpenMovie?: (movie: Movie) => void;
 }
@@ -24,10 +35,13 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   platforms,
   incoming,
   sent,
+  socialShareSettings = null,
+  publicBaseUrl = '',
   onRefresh,
   onOpenMovie,
 }) => {
   const otherUsers = users.filter((u) => u.id !== currentUser.id);
+  const hasEnabledSocial = getEnabledSocialPlatforms(socialShareSettings).length > 0;
   const myLists = lists.filter((l) => !l.isSharedWithMe);
   const targetLists = myLists.length > 0 ? myLists : lists;
 
@@ -375,12 +389,13 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
           className="lg:col-span-5 rounded-xl bg-[#1a1613] border border-[#f4efe6]/12 p-5 space-y-4"
         >
           <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Suggest a Movie</h3>
-          {otherUsers.length === 0 ? (
+          {otherUsers.length === 0 && !hasEnabledSocial ? (
             <p className="text-sm text-[#a59b8b]">
               Invite or register another user account to send movie recommendations.
             </p>
           ) : (
             <>
+              {otherUsers.length > 0 && (
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-xs font-medium text-[#d8cfc0]">
@@ -426,6 +441,7 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                   })}
                 </div>
               </div>
+              )}
 
               {/* Pick from existing database */}
               {movies.length > 0 && (
@@ -593,16 +609,45 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                   className="w-full rounded-lg bg-[#14110f] border border-[#f4efe6]/14 px-3 py-2 text-sm text-[#f4efe6] resize-none"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={busy || toUserIds.length === 0}
-                className="w-full min-h-[44px] rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-2 disabled:opacity-50"
-              >
-                <Send className="w-4 h-4" />
-                {toUserIds.length > 1
-                  ? `Send to ${toUserIds.length} Users`
-                  : 'Send Recommendation'}
-              </button>
+              {otherUsers.length > 0 && (
+                <button
+                  type="submit"
+                  disabled={busy || toUserIds.length === 0}
+                  className="w-full min-h-[44px] rounded-lg bg-[#d4943a] text-[#14110f] text-sm font-semibold hover:bg-[#e3a84f] inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                >
+                  <Send className="w-4 h-4" />
+                  {toUserIds.length > 1
+                    ? `Send to ${toUserIds.length} Users`
+                    : 'Send Recommendation'}
+                </button>
+              )}
+
+              {hasEnabledSocial && (
+                <div className={otherUsers.length > 0 ? 'pt-3 border-t border-[#f4efe6]/10' : ''}>
+                  <SocialShareButtons
+                    settings={socialShareSettings}
+                    publicBaseUrl={publicBaseUrl}
+                    movieId={selectedLibraryMovie?.id ?? null}
+                    senderName={currentUser.name}
+                    movieTitle={title}
+                    movieYear={year ? Number(year) : null}
+                    message={message}
+                    platformName={
+                      platformId
+                        ? platforms.find((p) => String(p.id) === platformId)?.name || ''
+                        : selectedLibraryMovie?.platformName || ''
+                    }
+                    platformUrl={platformUrl}
+                    imdbId={imdbId}
+                    imdbUrl={imdbUrl}
+                    heading={
+                      otherUsers.length > 0
+                        ? 'Or share via messaging & social'
+                        : 'Share via messaging & social'
+                    }
+                  />
+                </div>
+              )}
             </>
           )}
         </form>

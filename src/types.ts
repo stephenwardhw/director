@@ -145,6 +145,28 @@ export interface RecommendationEmailTemplate {
   body: string;
 }
 
+export type SocialPlatformId =
+  | 'whatsapp'
+  | 'messenger'
+  | 'telegram'
+  | 'sms'
+  | 'facebook'
+  | 'x'
+  | 'bluesky'
+  | 'threads'
+  | 'reddit';
+
+export interface SocialPlatformConfig {
+  id: SocialPlatformId;
+  label: string;
+  enabled: boolean;
+  template: string;
+}
+
+export interface SocialShareSettings {
+  platforms: SocialPlatformConfig[];
+}
+
 export interface AdminOverview {
   version: string;
   storageDriver: 'mysql' | 'memory';
@@ -160,5 +182,8 @@ export interface AdminOverview {
   platforms: Platform[];
   recommendationEmailTemplate: RecommendationEmailTemplate;
   defaultRecommendationEmailTemplate: RecommendationEmailTemplate;
+  socialShareSettings: SocialShareSettings;
+  defaultSocialShareSettings: SocialShareSettings;
 }
+
 

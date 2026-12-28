@@ -58,6 +58,7 @@ import type {
   MovieList,
   Platform,
   Recommendation,
+  SocialShareSettings,
   User,
   UserGroup,
 } from './types';
@@ -200,6 +201,8 @@ export default function App() {
     incoming: Recommendation[];
     sent: Recommendation[];
   }>({ incoming: [], sent: [] });
+  const [socialShareSettings, setSocialShareSettings] = useState<SocialShareSettings | null>(null);
+  const [publicBaseUrl, setPublicBaseUrl] = useState('');
 
   const [loadingData, setLoadingData] = useState(false);
   const [libraryLoadedOnce, setLibraryLoadedOnce] = useState(false);
@@ -393,13 +396,14 @@ export default function App() {
     setDataNotice(null);
 
     try {
-      const [listsRes, moviesRes, platformsRes, groupsRes, usersRes, recsRes] = await Promise.all([
+      const [listsRes, moviesRes, platformsRes, groupsRes, usersRes, recsRes, shareRes] = await Promise.all([
         apiRequest<{ lists: MovieList[] }>('/api/lists'),
         apiRequest<{ movies: Movie[] }>('/api/movies'),
         apiRequest<{ platforms: Platform[] }>('/api/platforms'),
         apiRequest<{ groups: UserGroup[] }>('/api/groups'),
         apiRequest<{ users: User[] }>('/api/users'),
         apiRequest<{ incoming: Recommendation[]; sent: Recommendation[] }>('/api/recommendations'),
+        apiRequest<{ socialShare: SocialShareSettings; publicBaseUrl: string }>('/api/share-config').catch(() => null),
       ]);
 
       setLists(listsRes.lists);
@@ -408,6 +412,10 @@ export default function App() {
       setGroups(groupsRes.groups);
       setUsers(usersRes.users);
       setRecommendations(recsRes);
+      if (shareRes) {
+        setSocialShareSettings(shareRes.socialShare);
+        setPublicBaseUrl(shareRes.publicBaseUrl);
+      }
       setUsingCachedData(false);
 
       saveOfflineSnapshot({
@@ -2126,6 +2134,8 @@ export default function App() {
             platforms={platforms}
             incoming={recommendations.incoming}
             sent={recommendations.sent}
+            socialShareSettings={socialShareSettings}
+            publicBaseUrl={publicBaseUrl}
             onRefresh={() => loadLibrary(false)}
             onOpenMovie={(movie) => {
               setDetailContextListId(undefined);
@@ -2271,6 +2281,8 @@ export default function App() {
         currentUser={user}
         users={users}
         lists={lists}
+        socialShareSettings={socialShareSettings}
+        publicBaseUrl={publicBaseUrl}
         onClose={() => {
           setDetailMovie(null);
           setDetailContextListId(undefined);

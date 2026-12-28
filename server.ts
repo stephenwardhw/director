@@ -87,7 +87,19 @@ import {
   sendPasswordResetEmail,
   sendRecommendationEmail,
 } from './server/mail.ts';
-import type { InterfaceMode, RecommendationEmailTemplate, ShareScope } from './server/types.ts';
+import {
+  DEFAULT_SOCIAL_SHARE_SETTINGS,
+  MAX_SOCIAL_TEMPLATE_LENGTH,
+  SOCIAL_SHARE_SETTINGS_KEY,
+  isValidSocialPlatformId,
+  normalizeSocialShareSettings,
+} from './server/social.ts';
+import type {
+  InterfaceMode,
+  RecommendationEmailTemplate,
+  ShareScope,
+  SocialShareSettings,
+} from './server/types.ts';
 import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
 import { logger, sanitizeLogPath } from './server/logger.ts';
 
@@ -177,6 +189,17 @@ async function getStoredRecommendationEmailTemplate(): Promise<RecommendationEma
     return normalizeRecommendationEmailTemplate(parsed);
   } catch {
     return DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE;
+  }
+}
+
+async function getStoredSocialShareSettings(): Promise<SocialShareSettings> {
+  const raw = await getAppSetting(SOCIAL_SHARE_SETTINGS_KEY);
+  if (!raw) return DEFAULT_SOCIAL_SHARE_SETTINGS;
+  try {
+    const parsed = JSON.parse(raw) as Partial<SocialShareSettings>;
+    return normalizeSocialShareSettings(parsed);
+  } catch {
+    return DEFAULT_SOCIAL_SHARE_SETTINGS;
   }
 }
 
@@ -1680,6 +1703,14 @@ app.get('/api/recommendations', authRequired, async (req: AuthenticatedRequest, 
   res.json(data);
 });
 
+app.get('/api/share-config', authRequired, async (req, res) => {
+  const socialShare = await getStoredSocialShareSettings();
+  res.json({
+    socialShare,
+    publicBaseUrl: getPublicBaseUrl(req),
+  });
+});
+
 async function deliverRecommendationEmail(
   req: express.Request,
   recommendation: Awaited<ReturnType<typeof createRecommendation>>,
@@ -2000,10 +2031,11 @@ app.post('/api/lookup/share-link', authRequired, async (req, res) => {
 app.use('/api/admin', vpnGuardForAdmin, authRequired, requireAdmin);
 
 app.get('/api/admin/overview', async (req, res) => {
-  const [users, platforms, recommendationEmailTemplate] = await Promise.all([
+  const [users, platforms, recommendationEmailTemplate, socialShareSettings] = await Promise.all([
     getAllUsers(),
     getAllPlatforms(),
     getStoredRecommendationEmailTemplate(),
+    getStoredSocialShareSettings(),
   ]);
   const storage = getStorageStatus();
   res.json({
@@ -2021,6 +2053,8 @@ app.get('/api/admin/overview', async (req, res) => {
     platforms,
     recommendationEmailTemplate,
     defaultRecommendationEmailTemplate: DEFAULT_RECOMMENDATION_EMAIL_TEMPLATE,
+    socialShareSettings,
+    defaultSocialShareSettings: DEFAULT_SOCIAL_SHARE_SETTINGS,
   });
 });
 
@@ -2065,6 +2099,63 @@ app.post('/api/admin/email-templates/recommendation/reset', async (req: Authenti
   } catch (err) {
     logger.error('Failed to reset recommendation email template', err, { adminId: req.user?.id });
     res.status(500).json({ error: 'Unable to reset email template.' });
+  }
+});
+
+app.put('/api/admin/social-share', async (req: AuthenticatedRequest, res) => {
+  try {
+    const rawPlatforms = req.body?.platforms;
+    if (!Array.isArray(rawPlatforms) || rawPlatforms.length === 0) {
+      res.status(400).json({ error: 'Social sharing configuration must include platforms.' });
+      return;
+    }
+
+    for (const item of rawPlatforms) {
+      if (!item || typeof item !== 'object' || !isValidSocialPlatformId(item.id)) {
+        res.status(400).json({ error: 'Unknown social sharing platform specified.' });
+        return;
+      }
+      if (typeof item.enabled !== 'boolean') {
+        res.status(400).json({ error: `Enabled flag for ${item.id} must be true or false.` });
+        return;
+      }
+      const tpl = typeof item.template === 'string' ? item.template.trim() : '';
+      if (!tpl) {
+        res.status(400).json({ error: `Template for ${item.id} cannot be empty.` });
+        return;
+      }
+      if (tpl.length > MAX_SOCIAL_TEMPLATE_LENGTH) {
+        res.status(400).json({
+          error: `Template for ${item.id} must be ${MAX_SOCIAL_TEMPLATE_LENGTH} characters or fewer.`,
+        });
+        return;
+      }
+    }
+
+    const settings = normalizeSocialShareSettings({ platforms: rawPlatforms });
+    await setAppSetting(SOCIAL_SHARE_SETTINGS_KEY, JSON.stringify(settings));
+    logger.info('Social share settings updated', {
+      adminId: req.user?.id,
+      enabledPlatforms: settings.platforms.filter((p) => p.enabled).map((p) => p.id),
+    });
+    res.json({ settings, message: 'Social & messaging share settings saved.' });
+  } catch (err) {
+    logger.error('Failed to update social share settings', err, { adminId: req.user?.id });
+    res.status(500).json({ error: 'Unable to save social sharing settings.' });
+  }
+});
+
+app.post('/api/admin/social-share/reset', async (req: AuthenticatedRequest, res) => {
+  try {
+    await deleteAppSetting(SOCIAL_SHARE_SETTINGS_KEY);
+    logger.info('Social share settings reset to defaults', { adminId: req.user?.id });
+    res.json({
+      settings: DEFAULT_SOCIAL_SHARE_SETTINGS,
+      message: 'Social & messaging share settings reset to default.',
+    });
+  } catch (err) {
+    logger.error('Failed to reset social share settings', err, { adminId: req.user?.id });
+    res.status(500).json({ error: 'Unable to reset social sharing settings.' });
   }
 });
 
