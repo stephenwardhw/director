@@ -1,8 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Film, RotateCcw, Search, Star, X } from 'lucide-react';
 import { safeExternalUrl } from '../lib/api';
 import { collectUniqueGenres, parseGenres } from '../lib/genres';
 import type { Movie, MovieList, Platform } from '../types';
+import {
+  PAGE_SIZE_OPTIONS,
+  PaginationBar,
+  type PageSizeOption,
+} from './PaginationBar';
 
 type DateRangeFilter = 'all' | '7d' | '30d' | '90d' | 'year' | 'no-date';
 type WatchedSortOption = 'watched-desc' | 'watched-asc' | 'title-asc' | 'year-desc' | 'rating-desc';
@@ -59,8 +64,34 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
   const [genreFilter, setGenreFilter] = useState<string>('all');
   const [platformFilter, setPlatformFilter] = useState<number | 'all'>('all');
   const [sortBy, setSortBy] = useState<WatchedSortOption>('watched-desc');
+  const [pageSize, setPageSize] = useState<PageSizeOption>(() => {
+    try {
+      const saved = window.localStorage.getItem('director.watchedPageSize');
+      if (saved === 'all') return 'all';
+      const parsed = Number(saved);
+      if (PAGE_SIZE_OPTIONS.includes(parsed as PageSizeOption)) {
+        return parsed as PageSizeOption;
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    return 25;
+  });
+  const [currentPage, setCurrentPage] = useState(1);
   const [editingDateId, setEditingDateId] = useState<number | null>(null);
   const [savingDateId, setSavingDateId] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('director.watchedPageSize', String(pageSize));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [pageSize]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, dateRange, listFilter, genreFilter, platformFilter, sortBy, pageSize]);
 
   const watchedMovies = useMemo(() => movies.filter((m) => m.watched), [movies]);
 
@@ -157,6 +188,15 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
     return sorted;
   }, [watchedMovies, search, dateRange, listFilter, genreFilter, platformFilter, sortBy]);
 
+  const totalPages =
+    pageSize === 'all' ? 1 : Math.max(1, Math.ceil(filteredMovies.length / pageSize));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const paginatedMovies = useMemo(() => {
+    if (pageSize === 'all') return filteredMovies;
+    const start = (safePage - 1) * pageSize;
+    return filteredMovies.slice(start, start + pageSize);
+  }, [filteredMovies, pageSize, safePage]);
+
   const hasFilters =
     Boolean(search.trim()) ||
     dateRange !== 'all' ||
@@ -224,7 +264,7 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
           />
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
           <select
             aria-label="Filter by date watched"
             value={dateRange}
@@ -289,13 +329,30 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
             aria-label="Sort watched movies"
             value={sortBy}
             onChange={(e) => setSortBy(e.target.value as WatchedSortOption)}
-            className="col-span-2 sm:col-span-1 min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/12 px-2.5 text-xs text-[#f4efe6]"
+            className="min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/12 px-2.5 text-xs text-[#f4efe6]"
           >
             <option value="watched-desc">Watched (Newest)</option>
             <option value="watched-asc">Watched (Oldest)</option>
             <option value="title-asc">Title (A–Z)</option>
             <option value="year-desc">Year (Newest)</option>
             <option value="rating-desc">Rating (High–Low)</option>
+          </select>
+
+          <select
+            aria-label="Items per page"
+            value={String(pageSize)}
+            onChange={(e) =>
+              setPageSize(
+                e.target.value === 'all' ? 'all' : (Number(e.target.value) as PageSizeOption)
+              )
+            }
+            className="min-h-[38px] rounded-lg bg-[#14110f] border border-[#f4efe6]/12 px-2.5 text-xs text-[#f4efe6]"
+          >
+            {PAGE_SIZE_OPTIONS.map((opt) => (
+              <option key={String(opt)} value={String(opt)}>
+                {opt === 'all' ? 'Show: All' : `Show: ${opt} / page`}
+              </option>
+            ))}
           </select>
         </div>
 
@@ -338,6 +395,7 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
           </button>
         </div>
       ) : (
+        <>
         <div className="overflow-x-auto rounded-xl bg-[#1a1613] border border-[#f4efe6]/12">
           <table className="w-full text-sm text-left">
             <thead className="border-b border-[#f4efe6]/10 text-xs text-[#a59b8b]">
@@ -350,7 +408,7 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[#f4efe6]/8">
-              {filteredMovies.map((m) => {
+              {paginatedMovies.map((m) => {
                 const poster = safeExternalUrl(m.posterUrl);
                 const shelfLabel =
                   m.listNames && m.listNames.length > 0 ? m.listNames.join(', ') : m.listName;
@@ -460,6 +518,18 @@ export const WatchedLogPanel: React.FC<WatchedLogPanelProps> = ({
             </tbody>
           </table>
         </div>
+
+        <PaginationBar
+          totalItems={filteredMovies.length}
+          currentPage={safePage}
+          pageSize={pageSize}
+          onPageChange={(p) => {
+            setCurrentPage(p);
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          onViewAll={() => setPageSize('all')}
+        />
+        </>
       )}
     </div>
   );
