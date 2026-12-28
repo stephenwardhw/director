@@ -45,6 +45,7 @@ import {
   getAppSetting,
   getMovieByIdForUser,
   getMovieReviews,
+  getMovieSharedViewers,
   getRecommendationById,
   getRecommendationsForUser,
   getStorageStatus,
@@ -1168,6 +1169,27 @@ app.put('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) 
   }
 });
 
+app.get('/api/movies/:id/shared-viewers', authRequired, async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Invalid movie ID.' });
+    return;
+  }
+  const rawListId = parseOptionalInt(req.query?.listId);
+  const contextListId = rawListId && rawListId > 0 ? rawListId : undefined;
+  try {
+    const data = await getMovieSharedViewers(req.user!.id, id, contextListId);
+    if (!data) {
+      res.status(404).json({ error: 'Movie not found or access denied.' });
+      return;
+    }
+    res.json(data);
+  } catch (err) {
+    logger.error('Failed to load shared viewers', err, { movieId: id, userId: req.user?.id });
+    res.status(500).json({ error: 'Unable to load shared users.' });
+  }
+});
+
 app.put('/api/movies/:id/watched', authRequired, async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) {
@@ -1180,8 +1202,38 @@ app.put('/api/movies/:id/watched', authRequired, async (req: AuthenticatedReques
   }
   const rawListId = parseOptionalInt(req.body?.listId);
   const contextListId = rawListId && rawListId > 0 ? rawListId : undefined;
+
+  const coViewerIds: number[] = Array.isArray(req.body?.coViewerIds)
+    ? Array.from(
+        new Set<number>(
+          req.body.coViewerIds
+            .map((v: unknown) => Number(v))
+            .filter((n: number) => Number.isInteger(n) && n > 0 && n !== req.user!.id)
+        )
+      ).slice(0, 100)
+    : [];
+
+  let watchedAtOverride: Date | undefined;
+  if (req.body.watched && typeof req.body?.watchedAt === 'string' && req.body.watchedAt.trim()) {
+    const parsed = new Date(req.body.watchedAt);
+    const minDate = new Date('1900-01-01T00:00:00Z').getTime();
+    const maxDate = Date.now() + 1000 * 60 * 60 * 24 * 2;
+    if (Number.isNaN(parsed.getTime()) || parsed.getTime() < minDate || parsed.getTime() > maxDate) {
+      res.status(400).json({ error: 'Please choose a valid watched date.' });
+      return;
+    }
+    watchedAtOverride = parsed;
+  }
+
   try {
-    const result = await setMovieWatchedForUser(req.user!.id, id, req.body.watched, contextListId);
+    const result = await setMovieWatchedForUser(
+      req.user!.id,
+      id,
+      req.body.watched,
+      contextListId,
+      coViewerIds,
+      watchedAtOverride
+    );
     if (!result) {
       res.status(404).json({ error: 'Movie not found or access denied.' });
       return;
@@ -1191,8 +1243,9 @@ app.put('/api/movies/:id/watched', authRequired, async (req: AuthenticatedReques
       userId: req.user!.id,
       watched: req.body.watched,
       contextListId: contextListId ?? null,
-      sharedShelfSynced: result.sharedShelfSynced,
-      syncedUserCount: result.syncedUserCount,
+      markedUserIds: result.markedUserIds,
+      markedUserCount: result.markedUserCount,
+      watchedAt: result.movie.watchedAt,
     });
     res.json(result);
   } catch (err) {

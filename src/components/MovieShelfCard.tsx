@@ -133,11 +133,9 @@ export const MovieShelfCard: React.FC<MovieShelfCardProps> = ({
           aria-label={movie.watched ? `Mark ${movie.title} as unwatched` : `Mark ${movie.title} as watched`}
           title={
             movie.watched
-              ? isSharedShelf
-                ? 'Watched (shared shelf) — click to mark unwatched for everyone on this shelf'
-                : 'Watched — click to mark unwatched'
+              ? 'Watched by you — click to mark unwatched'
               : isSharedShelf
-                ? 'Mark as watched for everyone on this shared shelf'
+                ? 'Mark as watched (choose who watched with you)'
                 : 'Mark as watched'
           }
           className={`absolute top-0 right-0 min-w-[40px] min-h-[40px] flex items-start justify-end p-2 focus-visible:outline-offset-[-2px] ${

@@ -186,4 +186,13 @@ export interface AdminOverview {
   defaultSocialShareSettings: SocialShareSettings;
 }
 
+export interface SharedViewer {
+  id: number;
+  name: string;
+  email: string;
+  watched: boolean;
+  watchedAt: string | null;
+}
+
+
 

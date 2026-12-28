@@ -8,6 +8,7 @@ import {
   Disc3,
   ExternalLink,
   Film,
+  History,
   Image as ImageIcon,
   LayoutGrid,
   Link2,
@@ -38,6 +39,7 @@ import { CsvImportModal } from './components/CsvImportModal';
 import { DirectorIcon } from './components/DirectorIcon';
 import { DuplicatesModal, findDuplicateGroups } from './components/DuplicatesModal';
 import { ListsAndGroupsPanel } from './components/ListsAndGroupsPanel';
+import { MarkWatchedModal } from './components/MarkWatchedModal';
 import { MovieDetailModal } from './components/MovieDetailModal';
 import { MovieShelfCard } from './components/MovieShelfCard';
 import {
@@ -48,6 +50,7 @@ import {
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { ProfileModal } from './components/ProfileModal';
 import { RecommendationsPanel } from './components/RecommendationsPanel';
+import { WatchedLogPanel } from './components/WatchedLogPanel';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { ApiError, apiRequest, safeExternalUrl, setSessionToken } from './lib/api';
 import { collectUniqueGenres, parseGenres } from './lib/genres';
@@ -58,12 +61,13 @@ import type {
   MovieList,
   Platform,
   Recommendation,
+  SharedViewer,
   SocialShareSettings,
   User,
   UserGroup,
 } from './types';
 
-type ActiveTab = 'shelves' | 'lists' | 'picks';
+type ActiveTab = 'shelves' | 'lists' | 'watched' | 'picks';
 type OwnershipFilter = 'all' | 'mine' | 'shared';
 type WatchFilter = 'all' | 'unwatched' | 'watched';
 type SortOption =
@@ -203,6 +207,13 @@ export default function App() {
   }>({ incoming: [], sent: [] });
   const [socialShareSettings, setSocialShareSettings] = useState<SocialShareSettings | null>(null);
   const [publicBaseUrl, setPublicBaseUrl] = useState('');
+  const [markWatchedTarget, setMarkWatchedTarget] = useState<{
+    movie: Movie;
+    contextListId?: number;
+    sharedUsers: SharedViewer[];
+    sharedShelfNames: string[];
+  } | null>(null);
+  const [markingWatched, setMarkingWatched] = useState(false);
 
   const [loadingData, setLoadingData] = useState(false);
   const [libraryLoadedOnce, setLibraryLoadedOnce] = useState(false);
@@ -512,51 +523,162 @@ export default function App() {
     setBulkPlatformId('');
   };
 
-  const handleToggleWatched = async (movie: Movie, contextListId?: number) => {
-    if (!user) return;
-    const nextWatched = !movie.watched;
+  const applyWatchedUpdate = async (
+    movie: Movie,
+    nextWatched: boolean,
+    contextListId?: number,
+    coViewerIds?: number[],
+    watchedAtIso?: string
+  ) => {
+    const previousWatched = movie.watched;
+    const previousWatchedAt = movie.watchedAt;
+    const wasChangedForMe = previousWatched !== nextWatched;
+
     setMovies((prev) =>
-      prev.map((m) => (m.id === movie.id ? { ...m, watched: nextWatched } : m))
+      prev.map((m) =>
+        m.id === movie.id
+          ? {
+              ...m,
+              watched: nextWatched,
+              watchedAt: nextWatched ? (watchedAtIso || m.watchedAt || new Date().toISOString()) : null,
+            }
+          : m
+      )
     );
     if (detailMovie?.id === movie.id) {
-      setDetailMovie((prev) => (prev ? { ...prev, watched: nextWatched } : null));
-    }
-    try {
-      const res = await apiRequest<{ movie: Movie; syncedUserCount?: number; sharedShelfSynced?: boolean }>(
-        `/api/movies/${movie.id}/watched`,
-        {
-          method: 'PUT',
-          body: JSON.stringify({
-            watched: nextWatched,
-            ...(contextListId ? { listId: contextListId } : {}),
-          }),
-        }
+      setDetailMovie((prev) =>
+        prev
+          ? {
+              ...prev,
+              watched: nextWatched,
+              watchedAt: nextWatched ? (watchedAtIso || prev.watchedAt || new Date().toISOString()) : null,
+            }
+          : null
       );
+    }
+
+    try {
+      const res = await apiRequest<{
+        movie: Movie;
+        markedUserCount?: number;
+      }>(`/api/movies/${movie.id}/watched`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          watched: nextWatched,
+          ...(contextListId ? { listId: contextListId } : {}),
+          ...(coViewerIds && coViewerIds.length > 0 ? { coViewerIds } : {}),
+          ...(watchedAtIso ? { watchedAt: watchedAtIso } : {}),
+        }),
+      });
       setMovies((prev) => prev.map((m) => (m.id === movie.id ? res.movie : m)));
       if (detailMovie?.id === movie.id) setDetailMovie(res.movie);
-      const memberListIds = new Set(
-        movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId]
-      );
-      setLists((prev) =>
-        prev.map((l) =>
-          memberListIds.has(l.id)
-            ? {
-                ...l,
-                watchedCount: Math.max(0, l.watchedCount + (nextWatched ? 1 : -1)),
-              }
-            : l
-        )
-      );
-    } catch {
+
+      if (wasChangedForMe) {
+        const memberListIds = new Set(
+          movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId]
+        );
+        setLists((prev) =>
+          prev.map((l) =>
+            memberListIds.has(l.id)
+              ? {
+                  ...l,
+                  watchedCount: Math.max(0, l.watchedCount + (nextWatched ? 1 : -1)),
+                }
+              : l
+          )
+        );
+      }
+
+      if (nextWatched && (res.markedUserCount ?? 1) > 1) {
+        setDataNotice(
+          `Marked "${movie.title}" as watched for you and ${(res.markedUserCount ?? 1) - 1} shared ${
+            (res.markedUserCount ?? 1) - 1 === 1 ? 'viewer' : 'viewers'
+          }.`
+        );
+        window.setTimeout(() => setDataNotice(null), 4000);
+      }
+    } catch (err) {
       // Revert if request fails
       setMovies((prev) =>
-        prev.map((m) => (m.id === movie.id ? { ...m, watched: movie.watched } : m))
+        prev.map((m) =>
+          m.id === movie.id
+            ? { ...m, watched: previousWatched, watchedAt: previousWatchedAt }
+            : m
+        )
       );
       if (detailMovie?.id === movie.id) {
-        setDetailMovie((prev) => (prev ? { ...prev, watched: movie.watched } : null));
+        setDetailMovie((prev) =>
+          prev ? { ...prev, watched: previousWatched, watchedAt: previousWatchedAt } : null
+        );
       }
-      setDataNotice('Could not update watched status while offline.');
+      setDataNotice(
+        err instanceof ApiError ? err.message : 'Could not update watched status while offline.'
+      );
     }
+  };
+
+  const handleToggleWatched = async (movie: Movie, contextListId?: number) => {
+    if (!user) return;
+    if (movie.watched) {
+      // Unmarking only clears the current user's own watched state
+      await applyWatchedUpdate(movie, false, contextListId);
+      return;
+    }
+
+    const memberListIds = movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId];
+    const hasSharedShelf = contextListId
+      ? lists.some((l) => l.id === contextListId && l.shareScope !== 'private')
+      : lists.some((l) => memberListIds.includes(l.id) && l.shareScope !== 'private');
+
+    if (!hasSharedShelf) {
+      await applyWatchedUpdate(movie, true, contextListId);
+      return;
+    }
+
+    try {
+      const query = contextListId ? `?listId=${encodeURIComponent(String(contextListId))}` : '';
+      const info = await apiRequest<{
+        sharedUsers: SharedViewer[];
+        sharedShelfNames: string[];
+      }>(`/api/movies/${movie.id}/shared-viewers${query}`);
+      if (info.sharedUsers.length > 0) {
+        setMarkWatchedTarget({
+          movie,
+          contextListId,
+          sharedUsers: info.sharedUsers,
+          sharedShelfNames: info.sharedShelfNames,
+        });
+        return;
+      }
+    } catch {
+      // Fall back to marking watched just for the current user if shared viewer lookup fails
+    }
+
+    await applyWatchedUpdate(movie, true, contextListId);
+  };
+
+  const handleConfirmMarkWatched = async (
+    selectedCoViewerIds: number[],
+    watchedDateIso: string
+  ) => {
+    if (!markWatchedTarget) return;
+    setMarkingWatched(true);
+    try {
+      await applyWatchedUpdate(
+        markWatchedTarget.movie,
+        true,
+        markWatchedTarget.contextListId,
+        selectedCoViewerIds,
+        watchedDateIso
+      );
+      setMarkWatchedTarget(null);
+    } finally {
+      setMarkingWatched(false);
+    }
+  };
+
+  const handleUpdateWatchedDate = async (movie: Movie, newDateIso: string) => {
+    await applyWatchedUpdate(movie, true, undefined, undefined, newDateIso);
   };
 
   const openAddModal = (mode: 'manual' | 'link' | 'barcode') => {
@@ -1143,6 +1265,17 @@ export default function App() {
               }`}
             >
               Lists &amp; Groups
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('watched')}
+              className={`whitespace-nowrap shrink-0 pb-0.5 border-b-2 transition-colors ${
+                activeTab === 'watched'
+                  ? 'border-[#d4943a] text-[#f4efe6]'
+                  : 'border-transparent text-[#b8ae9e] hover:text-[#f4efe6]'
+              }`}
+            >
+              Watched
             </button>
             <button
               type="button"
@@ -1988,12 +2121,10 @@ export default function App() {
                                 type="button"
                                 aria-label={m.watched ? `Mark ${m.title} unwatched` : `Mark ${m.title} watched`}
                                 title={
-                                  isShared
-                                    ? m.watched
-                                      ? 'Watched (shared shelf) — click to mark unwatched for everyone on the shelf'
-                                      : 'Mark watched for everyone on the shared shelf'
-                                    : m.watched
-                                      ? 'Watched — click to mark unwatched'
+                                  m.watched
+                                    ? 'Watched by you — click to mark unwatched'
+                                    : isShared
+                                      ? 'Mark as watched (choose who watched with you)'
                                       : 'Mark as watched'
                                 }
                                 onClick={(e) => {
@@ -2125,6 +2256,20 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'watched' && (
+          <WatchedLogPanel
+            movies={movies}
+            lists={lists}
+            platforms={platforms}
+            onOpenMovie={(movie) => {
+              setDetailContextListId(undefined);
+              setDetailMovie(movie);
+            }}
+            onUnmarkWatched={(movie) => void handleToggleWatched(movie)}
+            onUpdateWatchedDate={handleUpdateWatchedDate}
+          />
+        )}
+
         {activeTab === 'picks' && (
           <RecommendationsPanel
             currentUser={user}
@@ -2186,8 +2331,8 @@ export default function App() {
         <div
           className={`grid ${
             (user.role === 'admin' && bootstrap.adminVpnAllowed) || user.interfaceMode === 'advanced'
-              ? 'grid-cols-5'
-              : 'grid-cols-4'
+              ? 'grid-cols-6'
+              : 'grid-cols-5'
           } h-16 items-center`}
         >
           <button
@@ -2209,6 +2354,16 @@ export default function App() {
           >
             <Users className="w-5 h-5" />
             <span>Lists</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('watched')}
+            className={`min-h-[48px] flex flex-col items-center justify-center gap-1 text-[10px] font-medium ${
+              activeTab === 'watched' ? 'text-[#e3a84f]' : 'text-[#a59b8b]'
+            }`}
+          >
+            <History className="w-5 h-5" />
+            <span>Watched</span>
           </button>
           <button
             type="button"
@@ -2323,6 +2478,19 @@ export default function App() {
           );
         }}
         onRecommendationSent={() => void loadLibrary(false)}
+      />
+
+      <MarkWatchedModal
+        open={Boolean(markWatchedTarget)}
+        movie={markWatchedTarget?.movie || null}
+        currentUser={user}
+        sharedUsers={markWatchedTarget?.sharedUsers || []}
+        sharedShelfNames={markWatchedTarget?.sharedShelfNames || []}
+        busy={markingWatched}
+        onConfirm={(ids, dateIso) => void handleConfirmMarkWatched(ids, dateIso)}
+        onCancel={() => {
+          if (!markingWatched) setMarkWatchedTarget(null);
+        }}
       />
 
       <CsvImportModal

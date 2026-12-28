@@ -169,4 +169,13 @@ export interface SocialShareSettings {
   platforms: SocialPlatformConfig[];
 }
 
+export interface SharedViewer {
+  id: number;
+  name: string;
+  email: string;
+  watched: boolean;
+  watchedAt: string | null;
+}
+
+
 

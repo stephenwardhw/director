@@ -11,6 +11,7 @@ import type {
   PublicUser,
   Recommendation,
   ShareScope,
+  SharedViewer,
   UserGroup,
   UserRole,
 } from './types.ts';
@@ -1935,12 +1936,11 @@ async function getListMemberUserIds(listId: number): Promise<number[]> {
   return Array.from(memberIds);
 }
 
-export async function setMovieWatchedForUser(
+export async function getMovieSharedViewers(
   userId: number,
   movieId: number,
-  watched: boolean,
   contextListId?: number
-): Promise<{ movie: Movie; syncedUserCount: number; sharedShelfSynced: boolean } | null> {
+): Promise<{ sharedUsers: SharedViewer[]; sharedShelfNames: string[] } | null> {
   await ensureDbReady();
   const visibleLists = await getVisibleLists(userId);
   const existing = await getMovieByIdForUser(userId, movieId);
@@ -1949,31 +1949,118 @@ export async function setMovieWatchedForUser(
   const listMap = new Map(visibleLists.map((l) => [l.id, l]));
   const movieVisibleListIds = existing.listIds.length > 0 ? existing.listIds : [existing.listId];
 
-  // Determine which shared shelves trigger propagation across all of their members
-  const sharedShelfIds: number[] = [];
+  const sharedShelves: MovieList[] = [];
   if (contextListId && Number.isInteger(contextListId) && contextListId > 0) {
     const ctx = listMap.get(contextListId);
     if (ctx && movieVisibleListIds.includes(ctx.id) && ctx.shareScope !== 'private') {
-      sharedShelfIds.push(ctx.id);
+      sharedShelves.push(ctx);
     }
   } else {
     for (const lid of movieVisibleListIds) {
       const l = listMap.get(lid);
       if (l && l.shareScope !== 'private') {
-        sharedShelfIds.push(l.id);
+        sharedShelves.push(l);
       }
     }
   }
 
-  const targetUserIds = new Set<number>([userId]);
-  for (const sid of sharedShelfIds) {
-    const members = await getListMemberUserIds(sid);
-    for (const mid of members) targetUserIds.add(mid);
+  if (sharedShelves.length === 0) {
+    return { sharedUsers: [], sharedShelfNames: [] };
   }
-  const sharedShelfSynced = sharedShelfIds.length > 0;
+
+  const memberIds = new Set<number>();
+  for (const shelf of sharedShelves) {
+    const members = await getListMemberUserIds(shelf.id);
+    for (const mid of members) {
+      if (mid !== userId) memberIds.add(mid);
+    }
+  }
+
+  if (memberIds.size === 0) {
+    return {
+      sharedUsers: [],
+      sharedShelfNames: sharedShelves.map((s) => s.name),
+    };
+  }
+
+  const allUsers = await getAllUsers();
+  const watchedMap = new Map<number, { watched: boolean; watchedAt: string | null }>();
+  if (activeDriver === 'mysql' && pool) {
+    const [wRows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT user_id, watched, watched_at FROM movie_watched_states WHERE movie_id = ?',
+      [movieId]
+    );
+    for (const r of wRows) {
+      watchedMap.set(Number(r.user_id), {
+        watched: Number(r.watched) === 1,
+        watchedAt: r.watched_at ? new Date(r.watched_at).toISOString() : null,
+      });
+    }
+  } else {
+    for (const w of mem.movieWatchedStates) {
+      if (w.movieId === movieId) {
+        watchedMap.set(w.userId, { watched: w.watched, watchedAt: w.watchedAt });
+      }
+    }
+  }
+
+  const sharedUsers: SharedViewer[] = allUsers
+    .filter((u) => memberIds.has(u.id))
+    .map((u) => {
+      const ws = watchedMap.get(u.id);
+      return {
+        id: u.id,
+        name: u.name,
+        email: u.email,
+        watched: Boolean(ws?.watched),
+        watchedAt: ws?.watchedAt || null,
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+
+  return {
+    sharedUsers,
+    sharedShelfNames: sharedShelves.map((s) => s.name),
+  };
+}
+
+export async function setMovieWatchedForUser(
+  userId: number,
+  movieId: number,
+  watched: boolean,
+  contextListId?: number,
+  coViewerIds?: number[],
+  watchedAtOverride?: Date
+): Promise<{
+  movie: Movie;
+  markedUserIds: number[];
+  markedUserCount: number;
+  syncedUserCount: number;
+  sharedShelfSynced: boolean;
+} | null> {
+  await ensureDbReady();
+  const existing = await getMovieByIdForUser(userId, movieId);
+  if (!existing) return null;
+
+  const targetUserIds = new Set<number>([userId]);
+
+  if (watched && Array.isArray(coViewerIds) && coViewerIds.length > 0) {
+    // Only allow marking co-viewers who actually share a visible shared shelf for this movie
+    const sharedInfo = await getMovieSharedViewers(userId, movieId, contextListId);
+    const allowedIds = new Set((sharedInfo?.sharedUsers || []).map((u) => u.id));
+    for (const rawId of coViewerIds) {
+      const uid = Number(rawId);
+      if (Number.isInteger(uid) && uid > 0 && allowedIds.has(uid)) {
+        targetUserIds.add(uid);
+      }
+    }
+  }
+
   const targets = Array.from(targetUserIds);
-  const watchedAtDate = watched ? new Date() : null;
+  const sharedShelfSynced = targets.length > 1;
+  const watchedAtDate = watched ? (watchedAtOverride || new Date()) : null;
   const watchedAtIso = watchedAtDate ? watchedAtDate.toISOString() : null;
+  const forceDateUpdate = Boolean(watched && watchedAtOverride);
 
   if (activeDriver === 'mysql' && pool) {
     const conn = await pool.getConnection();
@@ -1981,11 +2068,17 @@ export async function setMovieWatchedForUser(
       await conn.beginTransaction();
       for (const uid of targets) {
         await conn.execute(
-          `INSERT INTO movie_watched_states (movie_id, user_id, watched, watched_at)
-           VALUES (?, ?, ?, ?)
-           ON DUPLICATE KEY UPDATE
-             watched = VALUES(watched),
-             watched_at = CASE WHEN VALUES(watched) = 1 THEN COALESCE(watched_at, VALUES(watched_at)) ELSE NULL END`,
+          forceDateUpdate
+            ? `INSERT INTO movie_watched_states (movie_id, user_id, watched, watched_at)
+               VALUES (?, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE
+                 watched = VALUES(watched),
+                 watched_at = VALUES(watched_at)`
+            : `INSERT INTO movie_watched_states (movie_id, user_id, watched, watched_at)
+               VALUES (?, ?, ?, ?)
+               ON DUPLICATE KEY UPDATE
+                 watched = VALUES(watched),
+                 watched_at = CASE WHEN VALUES(watched) = 1 THEN COALESCE(watched_at, VALUES(watched_at)) ELSE NULL END`,
           [movieId, uid, watched ? 1 : 0, watchedAtDate]
         );
       }
@@ -2006,7 +2099,11 @@ export async function setMovieWatchedForUser(
           movieId,
           userId: uid,
           watched,
-          watchedAt: watched ? (mem.movieWatchedStates[idx].watchedAt || watchedAtIso) : null,
+          watchedAt: watched
+            ? forceDateUpdate
+              ? watchedAtIso
+              : mem.movieWatchedStates[idx].watchedAt || watchedAtIso
+            : null,
         };
       } else {
         mem.movieWatchedStates.push({
@@ -2022,6 +2119,8 @@ export async function setMovieWatchedForUser(
   const updated = (await getMovieByIdForUser(userId, movieId))!;
   return {
     movie: updated,
+    markedUserIds: targets,
+    markedUserCount: targets.length,
     syncedUserCount: targets.length,
     sharedShelfSynced,
   };
