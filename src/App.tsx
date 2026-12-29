@@ -170,10 +170,22 @@ export default function App() {
     const parsed = Number.parseInt(raw, 10);
     return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
   });
+  const [pendingShareToken, setPendingShareToken] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('s');
+    return raw && raw.trim() ? raw.trim() : null;
+  });
+  const [pendingRecId, setPendingRecId] = useState<number | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const raw = params.get('recId');
+    if (!raw) return null;
+    const parsed = Number.parseInt(raw, 10);
+    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  });
   const [pendingTab, setPendingTab] = useState<ActiveTab | null>(() => {
     const params = new URLSearchParams(window.location.search);
     const tab = params.get('tab');
-    return tab === 'picks' || tab === 'lists' || tab === 'shelves' ? tab : null;
+    return tab === 'picks' || tab === 'lists' || tab === 'watched' || tab === 'shelves' ? tab : null;
   });
 
   const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
@@ -481,17 +493,36 @@ export default function App() {
     if (!user || isAdminRoute || !libraryLoadedOnce || loadingData) return;
 
     if (pendingMovieId !== null) {
-      const target = movies.find((m) => m.id === pendingMovieId);
+      const targetId = pendingMovieId;
+      const shareToken = pendingShareToken;
+      const recId = pendingRecId;
+      const target = movies.find((m) => m.id === targetId);
       const url = new URL(window.location.href);
       url.searchParams.delete('movieId');
+      url.searchParams.delete('s');
+      url.searchParams.delete('recId');
       window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
       setPendingMovieId(null);
+      setPendingShareToken(null);
+      setPendingRecId(null);
+
       if (target) {
-        setActiveTab('shelves');
+        setDetailContextListId(undefined);
         setDetailMovie(target);
       } else {
-        setActiveTab('picks');
-        setDataNotice('That movie link is not on your current shelves. Check Recommended For You below.');
+        const qs = new URLSearchParams();
+        if (shareToken) qs.set('s', shareToken);
+        if (recId) qs.set('recId', String(recId));
+        const suffix = qs.toString() ? `?${qs.toString()}` : '';
+        apiRequest<{ movie: Movie }>(`/api/movies/${targetId}${suffix}`)
+          .then((res) => {
+            setDetailContextListId(undefined);
+            setDetailMovie(res.movie);
+          })
+          .catch(() => {
+            setActiveTab('picks');
+            setDataNotice('That movie link is not on your current shelves. Check Recommended For You below.');
+          });
       }
       return;
     }
@@ -504,7 +535,17 @@ export default function App() {
       setActiveTab(pendingTab);
       setPendingTab(null);
     }
-  }, [user, isAdminRoute, libraryLoadedOnce, loadingData, movies, pendingMovieId, pendingTab]);
+  }, [
+    user,
+    isAdminRoute,
+    libraryLoadedOnce,
+    loadingData,
+    movies,
+    pendingMovieId,
+    pendingShareToken,
+    pendingRecId,
+    pendingTab,
+  ]);
 
   const handleLogout = () => {
     void apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {

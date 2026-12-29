@@ -40,6 +40,7 @@ import {
   deleteReview,
   deleteUser,
   ensureDbReady,
+  findRecommendationIdForUserAndMovie,
   getAllPlatforms,
   getAllUsers,
   getAppSetting,
@@ -49,6 +50,7 @@ import {
   getRecommendationById,
   getRecommendationsForUser,
   getStorageStatus,
+  getSuggestedMoviePreview,
   getUserByEmail,
   getUserById,
   getUserGroups,
@@ -103,6 +105,7 @@ import type {
 } from './server/types.ts';
 import { getClientIp, isIpAllowedForAdmin, vpnGuardForAdmin } from './server/vpn.ts';
 import { logger, sanitizeLogPath } from './server/logger.ts';
+import { signMovieShareToken, verifyMovieShareToken } from './server/shareToken.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -878,7 +881,61 @@ app.delete('/api/lists/:id', authRequired, async (req: AuthenticatedRequest, res
 app.get('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => {
   const listId = req.query.listId ? Number(req.query.listId) : undefined;
   const movies = await getVisibleMovies(req.user!.id, listId && Number.isInteger(listId) ? listId : undefined);
-  res.json({ movies });
+  const withTokens = await Promise.all(
+    movies.map(async (m) => ({
+      ...m,
+      shareToken: await signMovieShareToken(m.id),
+    }))
+  );
+  res.json({ movies: withTokens });
+});
+
+app.get('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  const movieId = Number(req.params.id);
+  if (!Number.isInteger(movieId) || movieId <= 0) {
+    res.status(400).json({ error: 'Invalid movie ID.' });
+    return;
+  }
+
+  const visible = await getMovieByIdForUser(req.user!.id, movieId);
+  if (visible) {
+    res.json({
+      movie: {
+        ...visible,
+        shareToken: await signMovieShareToken(visible.id),
+      },
+      access: 'shelf',
+    });
+    return;
+  }
+
+  const rawShareToken = typeof req.query.s === 'string' ? req.query.s : '';
+  const rawRecId = parseOptionalInt(req.query.recId);
+  const [validShareToken, matchingRecId] = await Promise.all([
+    verifyMovieShareToken(movieId, rawShareToken),
+    findRecommendationIdForUserAndMovie(req.user!.id, movieId, rawRecId ?? undefined),
+  ]);
+
+  if (!validShareToken && matchingRecId === null && req.user!.role !== 'admin') {
+    res.status(404).json({ error: 'Movie not found or access denied.' });
+    return;
+  }
+
+  const preview = await getSuggestedMoviePreview(movieId);
+  if (!preview) {
+    res.status(404).json({ error: 'Movie not found.' });
+    return;
+  }
+
+  res.json({
+    movie: {
+      ...preview,
+      isSuggestedOnly: true,
+      suggestedRecId: matchingRecId,
+      shareToken: await signMovieShareToken(preview.id),
+    },
+    access: 'suggested',
+  });
 });
 
 function parseTargetListIds(rawListIds: unknown, rawListId: unknown): number[] {
@@ -1774,9 +1831,11 @@ async function deliverRecommendationEmail(
 ): Promise<{ emailSent: boolean; emailStatus: 'sent' | 'unavailable' | 'failed'; movieUrl: string }> {
   const baseUrl = getPublicBaseUrl(req);
   const recommendationsUrl = `${baseUrl}/?tab=picks&recId=${encodeURIComponent(String(recommendation.id))}`;
-  const movieUrl = linkableMovieId
-    ? `${baseUrl}/?movieId=${encodeURIComponent(String(linkableMovieId))}`
-    : recommendationsUrl;
+  let movieUrl = recommendationsUrl;
+  if (linkableMovieId) {
+    const shareToken = await signMovieShareToken(linkableMovieId);
+    movieUrl = `${baseUrl}/?movieId=${encodeURIComponent(String(linkableMovieId))}&recId=${encodeURIComponent(String(recommendation.id))}&s=${encodeURIComponent(shareToken)}`;
+  }
 
   let emailSent = false;
   let emailStatus: 'sent' | 'unavailable' | 'failed' = 'unavailable';
@@ -1874,13 +1933,9 @@ app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest,
     let emailUnavailableCount = 0;
 
     for (const targetUser of targetUsers) {
-      let linkableMovieId: number | null = null;
-      if (senderCanSeeMovie && storedMovieId) {
-        const recipientCanSee = await getMovieByIdForUser(targetUser.id, storedMovieId);
-        if (recipientCanSee) {
-          linkableMovieId = recipientCanSee.id;
-        }
-      }
+      // Always link directly to the movie detail on Director even if it isn't on the recipient's current shelves
+      const linkableMovieId: number | null =
+        senderCanSeeMovie && storedMovieId ? storedMovieId : null;
 
       const recommendation = await createRecommendation(req.user!.id, {
         toUserId: targetUser.id,
@@ -1956,10 +2011,7 @@ app.post('/api/recommendations/:id/resend', authRequired, async (req: Authentica
     if (rec.movieId && rec.movieId > 0) {
       const senderCanSee = await getMovieByIdForUser(rec.fromUserId, rec.movieId);
       if (senderCanSee) {
-        const recipientCanSee = await getMovieByIdForUser(targetUser.id, rec.movieId);
-        if (recipientCanSee) {
-          linkableMovieId = recipientCanSee.id;
-        }
+        linkableMovieId = rec.movieId;
       }
     }
 

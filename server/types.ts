@@ -109,6 +109,9 @@ export interface Movie {
   reviewCount: number;
   userReview: MovieReview | null;
   createdAt: string;
+  shareToken?: string;
+  isSuggestedOnly?: boolean;
+  suggestedRecId?: number | null;
 }
 
 export interface Recommendation {

@@ -1796,6 +1796,166 @@ export async function getMovieByIdForUser(userId: number, movieId: number): Prom
   return all.find((m) => m.id === movieId) || null;
 }
 
+export async function findRecommendationIdForUserAndMovie(
+  userId: number,
+  movieId: number,
+  preferredRecId?: number
+): Promise<number | null> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    if (preferredRecId && preferredRecId > 0) {
+      const [prefRows] = await pool.execute<mysql.RowDataPacket[]>(
+        `SELECT id FROM recommendations
+         WHERE id = ? AND movie_id = ? AND (to_user_id = ? OR from_user_id = ?)
+         LIMIT 1`,
+        [preferredRecId, movieId, userId, userId]
+      );
+      if (prefRows.length > 0) return Number(prefRows[0].id);
+    }
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT id FROM recommendations
+       WHERE movie_id = ? AND (to_user_id = ? OR from_user_id = ?)
+       ORDER BY (to_user_id = ?) DESC, (status = 'pending') DESC, id DESC
+       LIMIT 1`,
+      [movieId, userId, userId, userId]
+    );
+    return rows.length > 0 ? Number(rows[0].id) : null;
+  }
+
+  if (preferredRecId && preferredRecId > 0) {
+    const pref = mem.recommendations.find(
+      (r) =>
+        r.id === preferredRecId &&
+        r.movieId === movieId &&
+        (r.toUserId === userId || r.fromUserId === userId)
+    );
+    if (pref) return pref.id;
+  }
+
+  const matches = mem.recommendations
+    .filter((r) => r.movieId === movieId && (r.toUserId === userId || r.fromUserId === userId))
+    .sort((a, b) => {
+      const aTo = a.toUserId === userId ? 1 : 0;
+      const bTo = b.toUserId === userId ? 1 : 0;
+      if (aTo !== bTo) return bTo - aTo;
+      const aPend = a.status === 'pending' ? 1 : 0;
+      const bPend = b.status === 'pending' ? 1 : 0;
+      if (aPend !== bPend) return bPend - aPend;
+      return b.id - a.id;
+    });
+  return matches.length > 0 ? matches[0].id : null;
+}
+
+export async function getSuggestedMoviePreview(movieId: number): Promise<Movie | null> {
+  await ensureDbReady();
+  if (activeDriver === 'mysql' && pool) {
+    const [rows] = await pool.execute<mysql.RowDataPacket[]>(
+      `SELECT m.id, m.added_by, m.title, m.year, m.director, m.genre, m.runtime_minutes,
+              m.synopsis, m.poster_url, m.imdb_id, m.imdb_url, m.platform_id, m.platform_url,
+              m.created_at,
+              u.name AS added_by_name,
+              p.name AS platform_name,
+              p.type AS platform_type
+       FROM movies m
+       LEFT JOIN users u ON u.id = m.added_by
+       LEFT JOIN platforms p ON p.id = m.platform_id
+       WHERE m.id = ?
+       LIMIT 1`,
+      [movieId]
+    );
+    const r = rows[0];
+    if (!r) return null;
+
+    const [revRows] = await pool.execute<mysql.RowDataPacket[]>(
+      'SELECT COUNT(*) AS cnt, AVG(rating) AS avg_rating FROM movie_reviews WHERE movie_id = ?',
+      [movieId]
+    );
+    const reviewCount = Number(revRows[0]?.cnt || 0);
+    const avgRating =
+      reviewCount > 0 && revRows[0]?.avg_rating != null
+        ? Math.round(Number(revRows[0].avg_rating) * 10) / 10
+        : null;
+
+    return {
+      id: Number(r.id),
+      listId: 0,
+      listName: 'Suggested Movie',
+      listIds: [],
+      listNames: ['Suggested Movie'],
+      addedBy: Number(r.added_by),
+      addedByName: String(r.added_by_name || 'Unknown'),
+      title: String(r.title),
+      year: r.year === null || r.year === undefined ? null : Number(r.year),
+      director: String(r.director || ''),
+      genre: String(r.genre || ''),
+      runtimeMinutes:
+        r.runtime_minutes === null || r.runtime_minutes === undefined
+          ? null
+          : Number(r.runtime_minutes),
+      synopsis: String(r.synopsis || ''),
+      posterUrl: String(r.poster_url || ''),
+      imdbId: String(r.imdb_id || ''),
+      imdbUrl: String(r.imdb_url || ''),
+      platformId:
+        r.platform_id === null || r.platform_id === undefined ? null : Number(r.platform_id),
+      platformName: String(r.platform_name || 'Unassigned'),
+      platformType: (r.platform_type as 'streaming' | 'physical' | 'digital') || 'streaming',
+      platformUrl: String(r.platform_url || ''),
+      physicalLocation: '',
+      barcode: '',
+      watched: false,
+      watchedAt: null,
+      avgRating,
+      reviewCount,
+      userReview: null,
+      createdAt: new Date(r.created_at).toISOString(),
+      isSuggestedOnly: true,
+    };
+  }
+
+  const m = mem.movies.find((x) => x.id === movieId);
+  if (!m) return null;
+  const addedByUser = mem.users.find((u) => u.id === m.addedBy);
+  const platform = m.platformId ? mem.platforms.find((p) => p.id === m.platformId) : null;
+  const revs = mem.reviews.filter((rv) => rv.movieId === m.id);
+  const avgRating =
+    revs.length > 0
+      ? Math.round((revs.reduce((acc, rv) => acc + rv.rating, 0) / revs.length) * 10) / 10
+      : null;
+
+  return {
+    id: m.id,
+    listId: 0,
+    listName: 'Suggested Movie',
+    listIds: [],
+    listNames: ['Suggested Movie'],
+    addedBy: m.addedBy,
+    addedByName: addedByUser?.name || 'Unknown',
+    title: m.title,
+    year: m.year,
+    director: m.director,
+    genre: m.genre,
+    runtimeMinutes: m.runtimeMinutes,
+    synopsis: m.synopsis,
+    posterUrl: m.posterUrl,
+    imdbId: m.imdbId,
+    imdbUrl: m.imdbUrl,
+    platformId: m.platformId,
+    platformName: platform?.name || 'Unassigned',
+    platformType: platform?.type || 'streaming',
+    platformUrl: m.platformUrl,
+    physicalLocation: '',
+    barcode: '',
+    watched: false,
+    watchedAt: null,
+    avgRating,
+    reviewCount: revs.length,
+    userReview: null,
+    createdAt: m.createdAt,
+    isSuggestedOnly: true,
+  };
+}
+
 export async function createMovie(userId: number, input: MovieInput): Promise<Movie> {
   await ensureDbReady();
   const targetListIds = normalizeListIdArray(input.listIds, input.listId);

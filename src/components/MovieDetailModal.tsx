@@ -94,6 +94,12 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setRating(movie.userReview?.rating || 5);
     setComment(movie.userReview?.comment || '');
 
+    if (movie.isSuggestedOnly) {
+      setReviews([]);
+      setLoadingReviews(false);
+      return;
+    }
+
     setLoadingReviews(true);
     apiRequest<{ reviews: MovieReview[]; avgRating: number | null; reviewCount: number }>(
       `/api/movies/${movie.id}/reviews`
@@ -112,7 +118,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
         setReviews([]);
       })
       .finally(() => setLoadingReviews(false));
-  }, [movie?.id, currentUser.id]);
+  }, [movie?.id, movie?.isSuggestedOnly, currentUser.id]);
 
   if (!movie) return null;
 
@@ -246,13 +252,18 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     }
   };
 
-  const movieMemberIds = movie.listIds && movie.listIds.length > 0 ? movie.listIds : [movie.listId];
+  const isSuggestedOnly = Boolean(movie.isSuggestedOnly);
+  const movieMemberIds = isSuggestedOnly
+    ? []
+    : movie.listIds && movie.listIds.length > 0
+      ? movie.listIds
+      : [movie.listId];
   const ownedListIdSet = new Set(ownedLists.map((l) => l.id));
   const currentOwnedIds = movieMemberIds.filter((id) => ownedListIdSet.has(id));
   const otherUsersListCount = movieMemberIds.filter((id) => !ownedListIdSet.has(id)).length;
   const isOtherUsersMovie = movie.addedBy !== currentUser.id;
-  const canEdit = currentUser.role === 'admin' || movie.addedBy === currentUser.id;
-  const wouldLeaveEmpty = draftOwnedListIds.length === 0 && otherUsersListCount === 0;
+  const canEdit = !isSuggestedOnly && (currentUser.role === 'admin' || movie.addedBy === currentUser.id);
+  const wouldLeaveEmpty = !isSuggestedOnly && draftOwnedListIds.length === 0 && otherUsersListCount === 0;
 
   const openMyListsPanel = () => {
     setSuggestOpen(false);
@@ -272,6 +283,10 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
   const handleSaveMyLists = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSuggestedOnly && draftOwnedListIds.length === 0) {
+      setError('Select at least one of your lists to add this movie.');
+      return;
+    }
     if (wouldLeaveEmpty) {
       setError('A movie must stay in at least one list. Delete it if you want to remove it completely.');
       return;
@@ -280,10 +295,29 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const res = await apiRequest<{ movie: Movie }>(`/api/movies/${movie.id}/my-lists`, {
-        method: 'PUT',
-        body: JSON.stringify({ listIds: draftOwnedListIds }),
-      });
+      const res = isSuggestedOnly
+        ? await apiRequest<{ movie: Movie }>('/api/movies', {
+            method: 'POST',
+            body: JSON.stringify({
+              listIds: draftOwnedListIds,
+              title: movie.title,
+              year: movie.year,
+              director: movie.director,
+              genre: movie.genre,
+              runtimeMinutes: movie.runtimeMinutes,
+              synopsis: movie.synopsis,
+              posterUrl: movie.posterUrl,
+              imdbId: movie.imdbId,
+              imdbUrl: movie.imdbUrl,
+              platformId: movie.platformId,
+              platformUrl: movie.platformUrl,
+              watched: false,
+            }),
+          })
+        : await apiRequest<{ movie: Movie }>(`/api/movies/${movie.id}/my-lists`, {
+            method: 'PUT',
+            body: JSON.stringify({ listIds: draftOwnedListIds }),
+          });
       onListsChanged(res.movie);
       setMyListsOpen(false);
       setNotice(
@@ -462,20 +496,22 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </a>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => onToggleWatched(movie)}
-                    className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-                      movie.watched && !platformLink
-                        ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
-                        : movie.watched
-                          ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
-                          : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
-                    }`}
-                  >
-                    <Check className="w-4 h-4" />
-                    {movie.watched ? 'Watched' : 'Mark Watched'}
-                  </button>
+                  {!isSuggestedOnly && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleWatched(movie)}
+                      className={`min-h-[42px] px-4 rounded-lg text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                        movie.watched && !platformLink
+                          ? 'bg-[#d4943a] text-[#14110f] hover:bg-[#e3a84f]'
+                          : movie.watched
+                            ? 'bg-[#2e241b] text-[#f0c078] border border-[#d4943a]/50 hover:bg-[#3a2d22]'
+                            : 'bg-[#2a231d] text-[#f4efe6] border border-[#f4efe6]/15 hover:bg-[#382f27]'
+                      }`}
+                    >
+                      <Check className="w-4 h-4" />
+                      {movie.watched ? 'Watched' : 'Mark Watched'}
+                    </button>
+                  )}
 
                   {imdbLink && (
                     <a
@@ -531,14 +567,16 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                     </button>
                   )}
 
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteMovie(true)}
-                    className="min-h-[42px] px-3.5 rounded-lg text-xs font-medium text-[#f49f9f] bg-[#9f2b2b]/20 hover:bg-[#9f2b2b]/35 inline-flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Delete
-                  </button>
+                  {!isSuggestedOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteMovie(true)}
+                      className="min-h-[42px] px-3.5 rounded-lg text-xs font-medium text-[#f49f9f] bg-[#9f2b2b]/20 hover:bg-[#9f2b2b]/35 inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Delete
+                    </button>
+                  )}
                 </div>
 
                 {myListsOpen && (
@@ -617,10 +655,14 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                       {ownedLists.length > 0 && (
                         <button
                           type="submit"
-                          disabled={savingMyLists || wouldLeaveEmpty}
+                          disabled={
+                            savingMyLists ||
+                            wouldLeaveEmpty ||
+                            (isSuggestedOnly && draftOwnedListIds.length === 0)
+                          }
                           className="px-4 py-1.5 rounded-lg bg-[#d4943a] text-[#14110f] text-xs font-semibold hover:bg-[#e3a84f] disabled:opacity-50"
                         >
-                          {savingMyLists ? 'Saving…' : 'Save Lists'}
+                          {savingMyLists ? 'Saving…' : isSuggestedOnly ? 'Add to Shelf' : 'Save Lists'}
                         </button>
                       )}
                     </div>
@@ -719,6 +761,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                           settings={socialShareSettings}
                           publicBaseUrl={publicBaseUrl}
                           movieId={movie.id}
+                          movieShareToken={movie.shareToken}
                           senderName={currentUser.name}
                           movieTitle={movie.title}
                           movieYear={movie.year}
@@ -748,6 +791,13 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
             </div>
 
             {/* Ratings & Reviews */}
+            {isSuggestedOnly ? (
+              <section className="pt-4 border-t border-[#f4efe6]/10">
+                <p className="text-xs text-[#a59b8b]">
+                  This movie isn&apos;t on any of your shelves yet. Click <span className="text-[#f0c078] font-medium">Add to My Lists</span> above to save it to your library, track whether you&apos;ve watched it, and add reviews.
+                </p>
+              </section>
+            ) : (
             <section className="pt-5 border-t border-[#f4efe6]/10 space-y-4">
               <h3 className="font-display text-xl tracking-wide text-[#f4efe6]">Ratings &amp; Reviews</h3>
 
@@ -832,6 +882,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
                 </div>
               )}
             </section>
+            )}
           </div>
         </div>
       </div>

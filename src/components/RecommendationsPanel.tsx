@@ -628,6 +628,7 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                     settings={socialShareSettings}
                     publicBaseUrl={publicBaseUrl}
                     movieId={selectedLibraryMovie?.id ?? null}
+                    movieShareToken={selectedLibraryMovie?.shareToken}
                     senderName={currentUser.name}
                     movieTitle={title}
                     movieYear={year ? Number(year) : null}

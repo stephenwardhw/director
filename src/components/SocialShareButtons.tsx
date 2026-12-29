@@ -23,6 +23,7 @@ interface SocialShareButtonsProps {
   settings: SocialShareSettings | null;
   publicBaseUrl: string;
   movieId?: number | null;
+  movieShareToken?: string;
   senderName: string;
   movieTitle: string;
   movieYear?: number | null;
@@ -53,6 +54,7 @@ export const SocialShareButtons: React.FC<SocialShareButtonsProps> = ({
   settings,
   publicBaseUrl,
   movieId,
+  movieShareToken,
   senderName,
   movieTitle,
   movieYear,
@@ -83,10 +85,11 @@ export const SocialShareButtons: React.FC<SocialShareButtonsProps> = ({
   const movieUrl = useMemo(() => {
     if (!baseUrl) return '';
     if (movieId && movieId > 0) {
-      return `${baseUrl}/?movieId=${encodeURIComponent(String(movieId))}`;
+      const tokenPart = movieShareToken ? `&s=${encodeURIComponent(movieShareToken)}` : '';
+      return `${baseUrl}/?movieId=${encodeURIComponent(String(movieId))}${tokenPart}`;
     }
     return `${baseUrl}/?tab=picks`;
-  }, [baseUrl, movieId]);
+  }, [baseUrl, movieId, movieShareToken]);
 
   const vars: SocialTemplateVariables = useMemo(
     () => ({
