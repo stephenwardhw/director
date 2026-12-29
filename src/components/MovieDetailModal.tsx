@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Disc3,
@@ -73,6 +73,41 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
   const [confirmDeleteMovie, setConfirmDeleteMovie] = useState(false);
   const [reviewToDelete, setReviewToDelete] = useState<MovieReview | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const modalScrollRef = useRef<HTMLDivElement | null>(null);
+  const myListsFormRef = useRef<HTMLFormElement | null>(null);
+
+  useEffect(() => {
+    if (!myListsOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      const formEl = myListsFormRef.current;
+      const scrollEl = modalScrollRef.current;
+      if (!formEl) return;
+      if (!scrollEl) {
+        formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        return;
+      }
+      const containerRect = scrollEl.getBoundingClientRect();
+      const formRect = formEl.getBoundingClientRect();
+      const isFullyVisible =
+        formRect.top >= containerRect.top + 8 && formRect.bottom <= containerRect.bottom - 8;
+      if (isFullyVisible) return;
+
+      const padding = 16;
+      let targetTop = scrollEl.scrollTop;
+      if (formRect.height <= containerRect.height - padding * 2) {
+        if (formRect.bottom > containerRect.bottom - padding) {
+          targetTop += formRect.bottom - (containerRect.bottom - padding);
+        } else if (formRect.top < containerRect.top + padding) {
+          targetTop -= containerRect.top + padding - formRect.top;
+        }
+      } else {
+        targetTop += formRect.top - (containerRect.top + padding);
+      }
+      scrollEl.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [myListsOpen]);
 
   const otherUsers = users.filter((u) => u.id !== currentUser.id);
   const ownedLists = lists.filter((l) => l.ownerId === currentUser.id);
@@ -357,7 +392,7 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
             </button>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
+          <div ref={modalScrollRef} className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-6">
             {error && (
               <div className="rounded-lg border border-[#b94444]/40 bg-[#9f2b2b]/15 px-4 py-2.5 text-sm text-[#f7b2b2]">
                 {error}
@@ -581,8 +616,9 @@ export const MovieDetailModal: React.FC<MovieDetailModalProps> = ({
 
                 {myListsOpen && (
                   <form
+                    ref={myListsFormRef}
                     onSubmit={handleSaveMyLists}
-                    className="mt-4 rounded-xl bg-[#14110f] border border-[#d4943a]/25 p-3.5 space-y-3"
+                    className="mt-4 scroll-mt-4 rounded-xl bg-[#14110f] border border-[#d4943a]/25 p-3.5 space-y-3"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[#f0c078]">
