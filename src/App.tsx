@@ -583,7 +583,6 @@ export default function App() {
       if (target) {
         setDetailContextListId(undefined);
         setDetailMovie(target);
-        clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
         setPendingMovieId(null);
         setPendingShareToken(null);
         setPendingRecId(null);
@@ -604,11 +603,11 @@ export default function App() {
           setDetailMovie(res.movie);
         })
         .catch(() => {
+          clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
           setActiveTab('picks');
           setDataNotice('That movie link is not on your current shelves. Check Recommended For You below.');
         })
         .finally(() => {
-          clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
           setPendingMovieId(null);
           setPendingShareToken(null);
           setPendingRecId(null);
@@ -2593,10 +2592,12 @@ export default function App() {
         socialShareSettings={socialShareSettings}
         publicBaseUrl={publicBaseUrl}
         onClose={() => {
+          clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
           setDetailMovie(null);
           setDetailContextListId(undefined);
         }}
         onEdit={(m) => {
+          clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
           setDetailMovie(null);
           setDetailContextListId(undefined);
           setEditingMovie(m);
@@ -2609,11 +2610,12 @@ export default function App() {
             prev.map((m) => (m.id === updatedMovie.id ? updatedMovie : m))
           );
           setDetailMovie((prev) =>
-            prev && prev.id === updatedMovie.id ? updatedMovie : prev
+            prev && (prev.id === updatedMovie.id || prev.isSuggestedOnly) ? updatedMovie : prev
           );
           void loadLibrary(false);
         }}
         onDeleted={(deletedId) => {
+          clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
           setMovies((prev) => prev.filter((m) => m.id !== deletedId));
           setSelectedMovieIds((prev) => {
             if (!prev.has(deletedId)) return prev;

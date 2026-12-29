@@ -891,6 +891,7 @@ app.get('/api/movies', authRequired, async (req: AuthenticatedRequest, res) => {
 });
 
 app.get('/api/movies/:id', authRequired, async (req: AuthenticatedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
   const movieId = Number(req.params.id);
   if (!Number.isInteger(movieId) || movieId <= 0) {
     res.status(400).json({ error: 'Invalid movie ID.' });
