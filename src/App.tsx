@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -130,6 +130,88 @@ function chunkArray<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+interface DeepLinkParams {
+  movieId: number | null;
+  shareToken: string | null;
+  recId: number | null;
+  tab: ActiveTab | null;
+}
+
+function parseDeepLinkFromLocation(): DeepLinkParams {
+  const empty: DeepLinkParams = { movieId: null, shareToken: null, recId: null, tab: null };
+  if (typeof window === 'undefined') return empty;
+
+  let rawQuery = window.location.search || '';
+  if (!rawQuery && window.location.hash.includes('?')) {
+    rawQuery = window.location.hash.slice(window.location.hash.indexOf('?'));
+  }
+  if (!rawQuery) return empty;
+
+  // Guard against HTML-entity-escaped ampersands copied from email markup
+  const normalized = rawQuery.replace(/&amp;/gi, '&');
+  const params = new URLSearchParams(normalized);
+  const lookup = new Map<string, string>();
+  params.forEach((value, key) => {
+    const cleanKey = key.trim().toLowerCase();
+    if (!lookup.has(cleanKey)) lookup.set(cleanKey, value);
+  });
+
+  const rawMovieId = lookup.get('movieid');
+  const parsedMovieId = rawMovieId ? Number.parseInt(rawMovieId, 10) : NaN;
+  const movieId = Number.isInteger(parsedMovieId) && parsedMovieId > 0 ? parsedMovieId : null;
+
+  const rawShare = lookup.get('s');
+  const shareToken = rawShare && rawShare.trim() ? rawShare.trim() : null;
+
+  const rawRecId = lookup.get('recid');
+  const parsedRecId = rawRecId ? Number.parseInt(rawRecId, 10) : NaN;
+  const recId = Number.isInteger(parsedRecId) && parsedRecId > 0 ? parsedRecId : null;
+
+  const rawTab = (lookup.get('tab') || '').trim().toLowerCase();
+  const tab: ActiveTab | null =
+    rawTab === 'picks' || rawTab === 'lists' || rawTab === 'watched' || rawTab === 'shelves'
+      ? rawTab
+      : null;
+
+  return { movieId, shareToken, recId, tab };
+}
+
+function clearDeepLinkParamsFromUrl(keys: string[]) {
+  try {
+    const url = new URL(window.location.href);
+    const keySet = new Set(keys.map((k) => k.toLowerCase()));
+    let changed = false;
+    for (const k of Array.from(url.searchParams.keys())) {
+      if (keySet.has(k.toLowerCase())) {
+        url.searchParams.delete(k);
+        changed = true;
+      }
+    }
+    if (url.hash.includes('?')) {
+      const qIdx = url.hash.indexOf('?');
+      const hashBase = url.hash.slice(0, qIdx);
+      const hashParams = new URLSearchParams(url.hash.slice(qIdx + 1).replace(/&amp;/gi, '&'));
+      let hashChanged = false;
+      for (const k of Array.from(hashParams.keys())) {
+        if (keySet.has(k.toLowerCase())) {
+          hashParams.delete(k);
+          hashChanged = true;
+        }
+      }
+      if (hashChanged) {
+        const nextQuery = hashParams.toString();
+        url.hash = nextQuery ? `${hashBase}?${nextQuery}` : hashBase;
+        changed = true;
+      }
+    }
+    if (changed) {
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    // Ignore history API errors
+  }
+}
+
 function useShelfColumns() {
   const [cols, setCols] = useState(5);
   useEffect(() => {
@@ -163,40 +245,36 @@ export default function App() {
     const params = new URLSearchParams(window.location.search);
     return params.get('verifyToken');
   });
-  const [pendingMovieId, setPendingMovieId] = useState<number | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get('movieId');
-    if (!raw) return null;
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-  });
-  const [pendingShareToken, setPendingShareToken] = useState<string | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get('s');
-    return raw && raw.trim() ? raw.trim() : null;
-  });
-  const [pendingRecId, setPendingRecId] = useState<number | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const raw = params.get('recId');
-    if (!raw) return null;
-    const parsed = Number.parseInt(raw, 10);
-    return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-  });
-  const [pendingTab, setPendingTab] = useState<ActiveTab | null>(() => {
-    const params = new URLSearchParams(window.location.search);
-    const tab = params.get('tab');
-    return tab === 'picks' || tab === 'lists' || tab === 'watched' || tab === 'shelves' ? tab : null;
-  });
+  const initialDeepLink = useMemo(() => parseDeepLinkFromLocation(), []);
+  const [pendingMovieId, setPendingMovieId] = useState<number | null>(initialDeepLink.movieId);
+  const [pendingShareToken, setPendingShareToken] = useState<string | null>(initialDeepLink.shareToken);
+  const [pendingRecId, setPendingRecId] = useState<number | null>(initialDeepLink.recId);
+  const [pendingTab, setPendingTab] = useState<ActiveTab | null>(initialDeepLink.tab);
+  const handlingDeepLinkRef = useRef<number | null>(null);
 
   const [pathname, setPathname] = useState<string>(() => window.location.pathname || '/');
   const [activeTab, setActiveTab] = useState<ActiveTab>('shelves');
 
   useEffect(() => {
-    const handlePopState = () => {
+    const syncFromLocation = () => {
       setPathname(window.location.pathname || '/');
+      const next = parseDeepLinkFromLocation();
+      if (next.movieId !== null) {
+        handlingDeepLinkRef.current = null;
+        setPendingMovieId(next.movieId);
+        setPendingShareToken(next.shareToken);
+        setPendingRecId(next.recId);
+      }
+      if (next.tab !== null) {
+        setPendingTab(next.tab);
+      }
     };
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('popstate', syncFromLocation);
+    window.addEventListener('hashchange', syncFromLocation);
+    return () => {
+      window.removeEventListener('popstate', syncFromLocation);
+      window.removeEventListener('hashchange', syncFromLocation);
+    };
   }, []);
 
   const navigatePath = useCallback((nextPath: string) => {
@@ -488,50 +566,59 @@ export default function App() {
     }
   }, [user, loadLibrary]);
 
-  // Open deep-linked movie or tab (e.g. from suggestion emails) once library data is loaded
+  // Open deep-linked movie or tab (e.g. from suggestion emails) once library data is loaded.
+  // Keep URL parameters intact until the movie detail resolves so any service-worker reload preserves the link.
   useEffect(() => {
     if (!user || isAdminRoute || !libraryLoadedOnce || loadingData) return;
 
     if (pendingMovieId !== null) {
+      if (handlingDeepLinkRef.current === pendingMovieId) return;
+      handlingDeepLinkRef.current = pendingMovieId;
+
       const targetId = pendingMovieId;
       const shareToken = pendingShareToken;
       const recId = pendingRecId;
       const target = movies.find((m) => m.id === targetId);
-      const url = new URL(window.location.href);
-      url.searchParams.delete('movieId');
-      url.searchParams.delete('s');
-      url.searchParams.delete('recId');
-      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
-      setPendingMovieId(null);
-      setPendingShareToken(null);
-      setPendingRecId(null);
 
       if (target) {
         setDetailContextListId(undefined);
         setDetailMovie(target);
-      } else {
-        const qs = new URLSearchParams();
-        if (shareToken) qs.set('s', shareToken);
-        if (recId) qs.set('recId', String(recId));
-        const suffix = qs.toString() ? `?${qs.toString()}` : '';
-        apiRequest<{ movie: Movie }>(`/api/movies/${targetId}${suffix}`)
-          .then((res) => {
-            setDetailContextListId(undefined);
-            setDetailMovie(res.movie);
-          })
-          .catch(() => {
-            setActiveTab('picks');
-            setDataNotice('That movie link is not on your current shelves. Check Recommended For You below.');
-          });
+        clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
+        setPendingMovieId(null);
+        setPendingShareToken(null);
+        setPendingRecId(null);
+        handlingDeepLinkRef.current = null;
+        return;
       }
+
+      const qs = new URLSearchParams();
+      if (shareToken) qs.set('s', shareToken);
+      if (recId) qs.set('recId', String(recId));
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      apiRequest<{ movie?: Movie }>(`/api/movies/${targetId}${suffix}`)
+        .then((res) => {
+          if (!res?.movie || !res.movie.id) {
+            throw new Error('Missing movie detail payload.');
+          }
+          setDetailContextListId(undefined);
+          setDetailMovie(res.movie);
+        })
+        .catch(() => {
+          setActiveTab('picks');
+          setDataNotice('That movie link is not on your current shelves. Check Recommended For You below.');
+        })
+        .finally(() => {
+          clearDeepLinkParamsFromUrl(['movieId', 's', 'recId', 'amp;s', 'amp;recId']);
+          setPendingMovieId(null);
+          setPendingShareToken(null);
+          setPendingRecId(null);
+          handlingDeepLinkRef.current = null;
+        });
       return;
     }
 
     if (pendingTab !== null) {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('tab');
-      url.searchParams.delete('recId');
-      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+      clearDeepLinkParamsFromUrl(['tab', 'recId', 'amp;recId']);
       setActiveTab(pendingTab);
       setPendingTab(null);
     }
@@ -546,6 +633,31 @@ export default function App() {
     pendingRecId,
     pendingTab,
   ]);
+
+  const handleOpenMovieById = useCallback(
+    async (movieId: number, recId?: number | null) => {
+      const local = movies.find((m) => m.id === movieId);
+      if (local) {
+        setDetailContextListId(undefined);
+        setDetailMovie(local);
+        return;
+      }
+      const qs = new URLSearchParams();
+      if (recId && recId > 0) qs.set('recId', String(recId));
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      try {
+        const res = await apiRequest<{ movie?: Movie }>(`/api/movies/${movieId}${suffix}`);
+        if (!res?.movie || !res.movie.id) {
+          throw new Error('Missing movie detail payload.');
+        }
+        setDetailContextListId(undefined);
+        setDetailMovie(res.movie);
+      } catch {
+        setDataNotice('Unable to load details for that suggested movie.');
+      }
+    },
+    [movies]
+  );
 
   const handleLogout = () => {
     void apiRequest('/api/auth/logout', { method: 'POST' }).catch(() => {
@@ -2327,6 +2439,7 @@ export default function App() {
               setDetailContextListId(undefined);
               setDetailMovie(movie);
             }}
+            onOpenMovieById={(movieId, recId) => void handleOpenMovieById(movieId, recId)}
           />
         )}
       </main>

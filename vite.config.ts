@@ -46,6 +46,7 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -69,7 +70,8 @@ export default defineConfig(() => {
               urlPattern: ({ url }) =>
                 url.pathname.startsWith('/api/') &&
                 !url.pathname.startsWith('/api/auth/') &&
-                !url.pathname.startsWith('/api/admin/'),
+                !url.pathname.startsWith('/api/admin/') &&
+                !/^\/api\/movies\/\d+$/.test(url.pathname),
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'director-api-cache',

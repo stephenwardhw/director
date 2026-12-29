@@ -1916,7 +1916,10 @@ app.post('/api/recommendations', authRequired, async (req: AuthenticatedRequest,
 
     const rawMovieId = parseOptionalInt(req.body?.movieId);
     const senderCanSeeMovie =
-      rawMovieId && rawMovieId > 0 ? await getMovieByIdForUser(req.user!.id, rawMovieId) : null;
+      rawMovieId && rawMovieId > 0
+        ? (await getMovieByIdForUser(req.user!.id, rawMovieId)) ||
+          (req.user!.role === 'admin' ? await getSuggestedMoviePreview(rawMovieId) : null)
+        : null;
     const storedMovieId = rawMovieId && rawMovieId > 0 ? rawMovieId : null;
 
     const year = parseOptionalInt(req.body?.year);
@@ -2009,7 +2012,9 @@ app.post('/api/recommendations/:id/resend', authRequired, async (req: Authentica
 
     let linkableMovieId: number | null = null;
     if (rec.movieId && rec.movieId > 0) {
-      const senderCanSee = await getMovieByIdForUser(rec.fromUserId, rec.movieId);
+      const senderCanSee =
+        (await getMovieByIdForUser(rec.fromUserId, rec.movieId)) ||
+        (isAdmin ? await getSuggestedMoviePreview(rec.movieId) : null);
       if (senderCanSee) {
         linkableMovieId = rec.movieId;
       }
@@ -2497,6 +2502,11 @@ app.delete('/api/admin/users/:id', async (req: AuthenticatedRequest, res) => {
     logger.error('Failed to delete user account', err, { targetUserId: id, adminId: req.user!.id });
     res.status(500).json({ error: 'Unable to delete user account.' });
   }
+});
+
+// Ensure unmatched API routes always return JSON 404 instead of falling through to SPA index.html
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'API endpoint not found.' });
 });
 
 // Direct /admin URL VPN / LAN guard (applies before SPA static fallback and Vite dev middleware)

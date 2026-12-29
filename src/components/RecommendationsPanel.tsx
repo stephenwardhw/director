@@ -25,6 +25,7 @@ interface RecommendationsPanelProps {
   publicBaseUrl?: string;
   onRefresh: () => Promise<void>;
   onOpenMovie?: (movie: Movie) => void;
+  onOpenMovieById?: (movieId: number, recId?: number | null) => void;
 }
 
 export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
@@ -39,6 +40,7 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
   publicBaseUrl = '',
   onRefresh,
   onOpenMovie,
+  onOpenMovieById,
 }) => {
   const otherUsers = users.filter((u) => u.id !== currentUser.id);
   const hasEnabledSocial = getEnabledSocialPlatforms(socialShareSettings).length > 0;
@@ -292,8 +294,28 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <h3 className="font-display text-xl text-[#f4efe6] leading-tight">
-                          {rec.title}
-                          {rec.year ? ` (${rec.year})` : ''}
+                          {rec.movieId && (onOpenMovieById || onOpenMovie) ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const match = movies.find((m) => m.id === rec.movieId);
+                                if (match && onOpenMovie) onOpenMovie(match);
+                                else if (rec.movieId && onOpenMovieById) {
+                                  onOpenMovieById(rec.movieId, rec.id);
+                                }
+                              }}
+                              title={`View details for ${rec.title}`}
+                              className="text-left text-[#f4efe6] hover:text-[#f0c078] hover:underline underline-offset-2 transition-colors"
+                            >
+                              {rec.title}
+                              {rec.year ? ` (${rec.year})` : ''}
+                            </button>
+                          ) : (
+                            <>
+                              {rec.title}
+                              {rec.year ? ` (${rec.year})` : ''}
+                            </>
+                          )}
                         </h3>
                         <button
                           type="button"
@@ -682,10 +704,15 @@ export const RecommendationsPanel: React.FC<RecommendationsPanelProps> = ({
                   <div key={rec.id} className="px-4 py-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="text-sm font-semibold text-[#f4efe6] truncate">
-                        {linkedMovie && onOpenMovie ? (
+                        {(linkedMovie && onOpenMovie) || (rec.movieId && onOpenMovieById) ? (
                           <button
                             type="button"
-                            onClick={() => onOpenMovie(linkedMovie)}
+                            onClick={() => {
+                              if (linkedMovie && onOpenMovie) onOpenMovie(linkedMovie);
+                              else if (rec.movieId && onOpenMovieById) {
+                                onOpenMovieById(rec.movieId, rec.id);
+                              }
+                            }}
                             title={`View details for ${rec.title}`}
                             className="text-left text-[#f4efe6] hover:text-[#f0c078] hover:underline underline-offset-2 transition-colors truncate max-w-full"
                           >
